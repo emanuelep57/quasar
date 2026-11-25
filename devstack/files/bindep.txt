@@ -1,0 +1,3 @@
+# Pacchetti di sistema che DevStack installa per Quasar prima dei servizi.
+# mosquitto: broker MQTT dei dispositivi
+mosquitto
