@@ -50,6 +50,36 @@ function create_quasar_ca {
     fi
 }
 
+# post-config: certificato del broker firmato dalla CA interna, rifatto a ogni stack.sh.
+# i dispositivi verificano il broker con il certificato della CA, quindi per loro non cambia niente
+function create_quasar_broker_cert {
+    local certs=/etc/mosquitto/certs
+    local addresses="IP:$SERVICE_HOST,IP:127.0.0.1"
+    if [ -n "$QUASAR_BROKER_ADDRESSES" ]; then
+        addresses="$addresses,$QUASAR_BROKER_ADDRESSES"
+    fi
+    # chiave nuova del broker e certificato firmato dalla CA in un solo comando:
+    # -CA / -CAkey   firma con la CA invece di auto-firmare
+    # -addext        indirizzi del broker: il dispositivo controlla che ci sia quello a cui si e' collegato
+    sudo openssl req -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+        -CA $QUASAR_CA_DIR/ca.crt -CAkey $QUASAR_CA_DIR/ca.key \
+        -subj "/CN=broker" -addext "subjectAltName=$addresses" -days 365 \
+        -keyout $certs/quasar-broker.key -out $certs/quasar-broker.crt
+    # mosquitto gira come utente mosquitto e deve poter leggere la sua chiave
+    sudo chown mosquitto:mosquitto $certs/quasar-broker.key
+    # copia del solo certificato della CA: mosquitto non entra nella cartella della CA
+    sudo cp $QUASAR_CA_DIR/ca.crt $certs/quasar-ca.crt
+}
+
+# post-config: configurazione di Mosquitto per i dispositivi, copiata in conf.d
+# (il mosquitto.conf del pacchetto legge tutta la cartella con include_dir).
+# mosquitto legge la configurazione solo all'avvio, quindi si riavvia
+function configure_quasar_broker {
+    sudo cp $QUASAR_DIR/devstack/files/mosquitto-quasar.conf /etc/mosquitto/conf.d/quasar.conf
+    sudo systemctl restart mosquitto
+}
+
+
 # extra: crea e avvia l'unita' systemd devstack@quasar-api, che lancia uWSGI.
 # poi aspetta che /quasar risponda: se non risponde ferma stack.sh con un errore
 function start_quasar {
@@ -64,33 +94,15 @@ function stop_quasar {
     stop_process "quasar-api"
 }
 
-# clean: toglie la regola di Apache e il file di uWSGI e la CA di quasar
+# clean: toglie la regola di Apache, il file di uWSGI, la CA di quasar e la configurazione di mosquitto
 function cleanup_quasar {
     sudo rm -f $(apache_site_config_for quasar-api)
     remove_uwsgi_config "$QUASAR_UWSGI_CONF" "quasar-api"
     rm -rf "$QUASAR_CA_DIR"
+    sudo rm -f /etc/mosquitto/conf.d/quasar.conf /etc/mosquitto/certs/quasar-*
+    sudo systemctl restart mosquitto
 }
 
-
-# post-config: crea la CA interna che firma i certificati del broker e dei dispositivi.
-# solo se manca, poiché rigenerarla a ogni stack.sh
-# invaliderebbe i certificati gia' caricati sui dispositivi.
-function create_quasar_ca {
-    if [ ! -r $QUASAR_CA_DIR/ca.crt ]; then
-        # crea la cartella ma ci entra solo l'utente "stack", la chiave non e' mai leggibile da altri
-        mkdir -p -m 700 $QUASAR_CA_DIR
-        # chiave privata e certificato della CA in un solo comando:
-        # req -x509            certificato auto-firmato
-        # -nodes               chiave senza password
-        # -newkey ec -pkeyopt  coppia di chiavi, la pubblica nel certificato, la privata per la firma
-        # -subj                nome della CA, sara' l'Issuer dei certificati che firma
-        # -days 3650           10 anni di durata
-        # -keyout / -out       dove scrivere chiave privata e certificato
-        openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-            -subj "/CN=Quasar CA" -days 3650 \
-            -keyout $QUASAR_CA_DIR/ca.key -out $QUASAR_CA_DIR/ca.crt
-    fi
-}
 
 
 # smistamento: $1 e' il modo (stack, unstack, clean), $2 la fase
@@ -106,6 +118,8 @@ if is_service_enabled quasar-api; then
     elif [[ "$1" == "stack" && "$2" == "post-config" ]]; then
         echo_summary "Quasar: post-config"
 	create_quasar_ca
+	create_quasar_broker_cert
+	configure_quasar_broker
         configure_quasar
         create_quasar_accounts
 
