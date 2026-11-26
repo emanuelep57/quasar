@@ -24,3 +24,6 @@ QUASAR_UWSGI=quasar.wsgi:application
 
 # dove si trova il file di configurazione di uWSGI
 QUASAR_UWSGI_CONF=$QUASAR_CONF_DIR/quasar-uwsgi.ini
+
+#dove si trova il certificato della CA
+QUASAR_CA_DIR=${QUASAR_CA_DIR:-$DATA_DIR/quasar/ca}
