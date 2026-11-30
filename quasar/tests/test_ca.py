@@ -30,29 +30,34 @@ def make_csr(cn):
     return csr.public_bytes(serialization.Encoding.PEM)
 
 
+def make_ca():
+    """CA di prova auto-firmata: certificato e chiave in PEM, come ca.crt e ca.key."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.datetime.now(datetime.timezone.utc)
+    # auto-firmata: subject e issuer uguali, firmata con la sua stessa chiave
+    cert = (x509.CertificateBuilder()
+            .subject_name(make_subject("Quasar CA"))
+            .issuer_name(make_subject("Quasar CA"))
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now)
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+    cert_pem = cert.public_bytes(serialization.Encoding.PEM)
+    # chiave senza password
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption())
+    return cert_pem, key_pem
+
+
 class SignCsrTest(unittest.TestCase):
     """sign_csr firma solo le CSR con il nome del dispositivo."""
 
     def setUp(self):
-        """CA di prova auto-firmata, nuova per ogni test."""
-        key = ec.generate_private_key(ec.SECP256R1())
-        now = datetime.datetime.now(datetime.timezone.utc)
-        # auto-firmata: subject e issuer uguali, firmata con la sua stessa chiave
-        self.ca_cert = (x509.CertificateBuilder()
-                        .subject_name(make_subject("Quasar CA"))
-                        .issuer_name(make_subject("Quasar CA"))
-                        .public_key(key.public_key())
-                        .serial_number(x509.random_serial_number())
-                        .not_valid_before(now)
-                        .not_valid_after(now + datetime.timedelta(days=1))
-                        .sign(key, hashes.SHA256()))
-        # in PEM, come ca.crt e ca.key
-        self.ca_cert_pem = self.ca_cert.public_bytes(serialization.Encoding.PEM)
-        # chiave senza password
-        self.ca_key_pem = key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption())
+        """CA di prova nuova per ogni test."""
+        self.ca_cert_pem, self.ca_key_pem = make_ca()
 
     def test_csr_con_nome_giusto_firmata_dalla_ca(self):
         """CN uguale al nome: esce un certificato con quel CN firmato dalla CA."""
@@ -61,7 +66,8 @@ class SignCsrTest(unittest.TestCase):
         cert = x509.load_pem_x509_certificate(cert_pem)
         self.assertEqual(make_subject("esp32-aula3"), cert.subject)
         # da' errore se il certificato non e' firmato dalla CA di prova
-        cert.verify_directly_issued_by(self.ca_cert)
+        ca_cert = x509.load_pem_x509_certificate(self.ca_cert_pem)
+        cert.verify_directly_issued_by(ca_cert)
 
     def test_csr_con_nome_diverso_rifiutata(self):
         """CN diverso dal nome: nessun certificato con il nome di un altro."""
