@@ -20,6 +20,17 @@ function configure_quasar {
     write_uwsgi_config "$QUASAR_UWSGI_CONF" "$QUASAR_UWSGI" "/quasar" "" "quasar-api"
 }
 
+# post-config: crea il database di Quasar e le sue tabelle
+function init_quasar_db {
+    # funzione di DevStack: elimina e ricrea vuoto il database col nome che gli passiamo
+    recreate_database quasar
+    # lancia db.py, che crea le tabelle, con il python del venv di DevStack.
+    # database_connection_url (DevStack) prende la parte dell'indirizzo uguale per
+    # tutti i database (tipo, utente, password, host) e ci aggiunge il nome quasar.
+    # db.py usa questo indirizzo per creare l'engine
+    $(get_python_exec_prefix)/python -m quasar.db "$(database_connection_url quasar)"
+}
+
 # post-config: crea l'utente di servizio quasar, con il solo ruolo service nel progetto service
 # (basta per controllare i token e per usare Placement, senza i permessi di admin),
 # e registra Quasar nel catalogo di Keystone (servizio + endpoint).
@@ -121,6 +132,7 @@ if is_service_enabled quasar-api; then
 	create_quasar_broker_cert
 	configure_quasar_broker
         configure_quasar
+        init_quasar_db
         create_quasar_accounts
 
     elif [[ "$1" == "stack" && "$2" == "extra" ]]; then
