@@ -3,3 +3,4 @@
 # (in plugin.sh) le installa nel venv di DevStack
 Flask>=1.0.2
 keystonemiddleware>=13.0.1
+cryptography>=3.1
