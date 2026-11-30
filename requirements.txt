@@ -4,3 +4,4 @@
 Flask>=1.0.2
 keystonemiddleware>=13.0.1
 cryptography>=3.1
+jsonschema>=3.2.0
