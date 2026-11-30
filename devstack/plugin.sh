@@ -9,14 +9,17 @@ function install_quasar {
 # post-config: crea /etc/quasar, scrive quasar.conf e prepara uWSGI e Apache.
 # install -d crea /etc/quasar gia' di proprieta' di stack (mkdir + chown in un comando),
 # quasar.conf si riscrive da zero a ogni stack.sh
-# configure_keystone_authtoken_middleware scrive in quasar.conf la sezione [keystone_authtoken]:
-# con l'indirizzo di Keystone e credenziali dell'utente quasar
+# configure_keystone_authtoken_middleware scrive [keystone_authtoken]: le credenziali
+# dell'utente quasar con cui keystonemiddleware controlla il token di chi chiama quasar-api
+# configure_keystoneauth scrive [placement]: lo stesso utente quasar, con cui quasar-api
+# chiede a Keystone un token suo per chiamare Placement
 # write_uwsgi_config scrive quasar-uwsgi.ini e aggiunge ad Apache la regola
 # "le richieste con /quasar vanno gestite da uWSGI".
 function configure_quasar {
     sudo install -d -o $STACK_USER $QUASAR_CONF_DIR
     rm -f $QUASAR_CONF
     configure_keystone_authtoken_middleware $QUASAR_CONF quasar
+    configure_keystoneauth $QUASAR_CONF quasar placement
     write_uwsgi_config "$QUASAR_UWSGI_CONF" "$QUASAR_UWSGI" "/quasar" "" "quasar-api"
 }
 
