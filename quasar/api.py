@@ -16,8 +16,9 @@ DEVICE_SCHEMA = {
         # la CSR in PEM, come testo
         "csr": {"type": "string"},
         # tipo di sensore e posizione, es. "dht11" e "aula3"
-        "type": {"type": "string", "minLength": 1},
-        "location": {"type": "string", "minLength": 1},
+        # solo lettere, cifre e _: diventano trait di Placement (CUSTOM_SENSOR_DHT11)
+        "type": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},
+        "location": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},
         # quanti progetti possono usare il dispositivo insieme
         "capacity": {"type": "integer", "minimum": 1},
     },

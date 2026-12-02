@@ -1,0 +1,61 @@
+"""
+Chiamate di Quasar a Placement: registra un dispositivo in Placement.
+
+Gli indirizzi (/resource_providers) sono quelli dell'API di Placement
+"""
+
+# versione dell'API di Placement
+MICROVERSION = "latest"
+
+# la resource class dei dispositivi: indica il tipo di risorsa, es. MEMORY_MB per la ram
+# (la quantita', es. 4096, sta nell'inventario). qui e' un posto per un progetto sul dispositivo
+SLOT = "CUSTOM_SENSOR_SLOT"
+
+
+class Placement:
+    """Placement vero, usato da quasar-api (nei test c'e' FakePlacement)."""
+
+    def __init__(self, adapter):
+        # adapter: oggetto di keystoneauth1 che manda le richieste HTTP a Placement.
+        # ci mette da solo il token dell'utente quasar e conosce l'indirizzo di Placement
+        self.adapter = adapter
+        # la versione dell'API va in tutte le richieste fatte con questo adapter
+        self.adapter.default_microversion = MICROVERSION
+
+    def create_device(self, name, sensor_type, location, capacity):
+        """Crea il provider del dispositivo con inventario e trait; restituisce l'uuid."""
+
+        # 1. crea il provider con il nome del dispositivo
+        # .json() trasforma la risposta in un dizionario, es.
+        # {"uuid": "9fcf...", "name": "esp32-aula3", "generation": 0, ...}
+        provider = self.adapter.post("/resource_providers",
+                                     json={"name": name}).json()
+        # indirizzo del provider appena creato
+        provider_url = "/resource_providers/" + provider["uuid"]
+
+        # 2. crea la resource class CUSTOM_SENSOR_SLOT
+        self.adapter.put("/resource_classes/" + SLOT)
+
+        # 3. inventario: il provider ha capacity posti di CUSTOM_SENSOR_SLOT
+        # e' una modifica del provider, quindi va mandata la sua generation.
+        # la risposta contiene la generation nuova.
+        inventory = self.adapter.put(provider_url + "/inventories", json={
+            "resource_provider_generation": provider["generation"],
+            "inventories": {SLOT: {"total": capacity}},
+        }).json()
+
+        # 4. trait: tipo e posizione come etichette, es. dht11 e aula3
+        # i trait vogliono solo maiuscole quindi uso .upper()
+        traits = ["CUSTOM_SENSOR_" + sensor_type.upper(),
+                  "CUSTOM_LOCATION_" + location.upper()]
+        # crea i trait in Placement, se ci sono gia' non fa niente
+        for trait in traits:
+            self.adapter.put("/traits/" + trait)
+        # attacca i trait al provider
+        self.adapter.put(provider_url + "/traits", json={
+            "resource_provider_generation": inventory["resource_provider_generation"],
+            "traits": traits,
+        })
+
+        # l'uuid del provider e' anche l'id del dispositivo in Quasar
+        return provider["uuid"]
