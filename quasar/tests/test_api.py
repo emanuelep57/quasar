@@ -116,3 +116,26 @@ class PostDevicesTest(unittest.TestCase):
         resp = self.client.post("/v1/devices", json=body)
         self.assertEqual(400, resp.status_code)
         self.assertIn("capacity", resp.get_json()["error"])
+
+    def test_nome_gia_usato_409(self):
+        """Secondo dispositivo con un nome gia' registrato: 409 e nessun certificato."""
+        # stesso progetto per tutte e due le richieste
+        headers = {"X-Project-Id": "progetto-demo"}
+
+        # 1. prima registrazione di esp32-aula3: va bene (201), quindi ora
+        # esp32-aula3 e' nella tabella devices e il Placement finto ha una chiamata.
+        self.client.post("/v1/devices", json=device_body(), headers=headers)
+
+        # 2. seconda registrazione con lo stesso nome. device_body() crea una
+        # CSR nuova, ma con lo stesso CN esp32-aula3: e' quella che va rifiutata
+        resp = self.client.post("/v1/devices", json=device_body(),
+                                headers=headers)
+
+        # 409 = conflitto con una cosa che esiste gia'
+        self.assertEqual(409, resp.status_code)
+        # nel JSON di risposta non c'e' la chiave certificate: Quasar non ha
+        # firmato
+        self.assertNotIn("certificate", resp.get_json())
+        # il Placement finto e' stato chiamato una sola volta, dalla prima
+        # registrazione: la seconda si e' fermata prima di arrivare a Placement
+        self.assertEqual(1, len(self.placement.created))

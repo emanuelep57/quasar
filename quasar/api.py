@@ -2,6 +2,7 @@
 
 import flask
 import jsonschema
+import sqlalchemy as sa
 
 from quasar import ca
 from quasar import db
@@ -58,6 +59,19 @@ def create_app(engine, placement, ca_cert_pem, ca_key_pem):
         except jsonschema.ValidationError as e:
             # e.message e' il motivo, es. "'capacity' is a required property"
             return flask.jsonify({"error": e.message}), 400
+
+        # nome gia' registrato restituisce 409 (conflict) prima di firmare,
+        # cosi' non esce un secondo certificato con lo stesso CN.
+        # cerca nella tabella devices una riga con
+        # questo nome (SELECT * FROM devices WHERE name = ...); first() da' la
+        # prima riga trovata, o None se non ce n'e'
+        with engine.connect() as conn:
+            existing = conn.execute(sa.select(db.devices).where(
+                db.devices.c.name == body["name"])).first()
+        if existing is not None:
+            return flask.jsonify(
+                {"error": "device %s already exists" % body["name"]}), 409
+
         try:
             # firma la CSR con la CA se il suo CN e' uguale al nome.
             # nel JSON la CSR e' testo, cryptography la vuole in byte: .encode() la converte
