@@ -2,6 +2,8 @@
 
 import flask
 import jsonschema
+# errori di keystoneauth1, la libreria con cui parliamo con Placement
+from keystoneauth1 import exceptions as ks_exc
 import sqlalchemy as sa
 
 from quasar import ca
@@ -84,8 +86,13 @@ def create_app(engine, placement, ca_cert_pem, ca_key_pem):
 
         # crea il dispositivo in Placement (provider, inventario, trait):
         # restituisce l'uuid del provider, che usiamo anche come id del dispositivo
-        device_id = placement.create_device(body["name"], body["type"],
-                                            body["location"], body["capacity"])
+        try:
+            device_id = placement.create_device(body["name"], body["type"],
+                                                body["location"], body["capacity"])
+        except ks_exc.ClientException:
+            # Placement ha risposto con un errore o non si raggiunge: quindi
+            # restituiamo 502 (bad gateway) e un messaggio di errore
+            return flask.jsonify({"error": "placement error"}), 502
         # progetto di chi ha registrato: lo mette keystonemiddleware dal token
         project_id = flask.request.headers["X-Project-Id"]
         # scrive di chi e' il dispositivo. engine.begin() apre una transazione

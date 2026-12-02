@@ -6,3 +6,4 @@ keystonemiddleware>=13.0.1
 cryptography>=3.1
 jsonschema>=3.2.0
 SQLAlchemy>=1.4.0
+keystoneauth1>=5.16.0

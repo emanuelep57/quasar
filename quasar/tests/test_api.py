@@ -1,11 +1,16 @@
 """
 Test dell'API di Quasar (quasar/api.py).
 Le richieste vanno direttamente all'app Flask, senza Apache, uWSGI e keystonemiddleware.
+
+Gira il codice vero di api.py, con una CA di prova e SQLite al posto di MySQL.
+E' finto solo Placement (FakePlacement): placement.py si prova a mano
+contro il Placement vero.
 """
 
 import unittest
 
 from cryptography import x509
+from keystoneauth1 import exceptions as ks_exc
 import sqlalchemy as sa
 
 from quasar import api
@@ -17,14 +22,19 @@ DEVICE_ID = "11111111-2222-3333-4444-555555555555"
 
 
 class FakePlacement:
-    """Placement finto che registra i dispositivi e restituisce lo UUID"""
+    """Placement finto: si segna le chiamate e restituisce lo UUID, senza HTTP."""
 
     def __init__(self):
         # un elemento per ogni create_device ricevuta
         self.created = []
+        # se True, create_device da' errore come Placement
+        self.fail = False
 
     def create_device(self, name, sensor_type, location, capacity):
         """Come quello vero: crea il dispositivo e restituisce l'uuid del provider."""
+        if self.fail:
+            # lo stesso errore di keystoneauth1 quando Placement da' errore
+            raise ks_exc.ClientException("placement non disponibile")
         self.created.append((name, sensor_type, location, capacity))
         return DEVICE_ID
 
@@ -139,3 +149,19 @@ class PostDevicesTest(unittest.TestCase):
         # il Placement finto e' stato chiamato una sola volta, dalla prima
         # registrazione: la seconda si e' fermata prima di arrivare a Placement
         self.assertEqual(1, len(self.placement.created))
+
+    def test_placement_fallisce_502(self):
+        """Placement da' errore: 502, nessun certificato e niente nel database."""
+        # il Placement finto da' errore
+        self.placement.fail = True
+        resp = self.client.post("/v1/devices", json=device_body(),
+                                headers={"X-Project-Id": "progetto-demo"})
+
+        # 502 = errore di un servizio dietro Quasar (Placement)
+        self.assertEqual(502, resp.status_code)
+        # niente certificato
+        self.assertNotIn("certificate", resp.get_json())
+        # niente nel database
+        with self.engine.connect() as conn:
+            rows = conn.execute(sa.select(db.devices)).all()
+        self.assertEqual([], rows)

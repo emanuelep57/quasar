@@ -4,6 +4,9 @@ Chiamate di Quasar a Placement: registra un dispositivo in Placement.
 Gli indirizzi (/resource_providers) sono quelli dell'API di Placement
 """
 
+# errori di keystoneauth1, la libreria con cui parliamo con Placement
+from keystoneauth1 import exceptions as ks_exc
+
 # versione dell'API di Placement
 MICROVERSION = "latest"
 
@@ -33,29 +36,39 @@ class Placement:
         # indirizzo del provider appena creato
         provider_url = "/resource_providers/" + provider["uuid"]
 
-        # 2. crea la resource class CUSTOM_SENSOR_SLOT
-        self.adapter.put("/resource_classes/" + SLOT)
+        # se un passo da qui in poi fallisce, il provider resterebbe in Placement
+        # eventualmente senza trait e senza riga nel database di quasar, quindi lo cancelliamo.
+        # ks_exc.ClientException e' l'errore di keystoneauth1 quando Placement
+        # risponde con un errore
+        try:
+            # 2. crea la resource class CUSTOM_SENSOR_SLOT
+            self.adapter.put("/resource_classes/" + SLOT)
 
-        # 3. inventario: il provider ha capacity posti di CUSTOM_SENSOR_SLOT
-        # e' una modifica del provider, quindi va mandata la sua generation.
-        # la risposta contiene la generation nuova.
-        inventory = self.adapter.put(provider_url + "/inventories", json={
-            "resource_provider_generation": provider["generation"],
-            "inventories": {SLOT: {"total": capacity}},
-        }).json()
+            # 3. inventario: il provider ha capacity posti di CUSTOM_SENSOR_SLOT
+            # e' una modifica del provider, quindi va mandata la sua generation.
+            # la risposta contiene la generation nuova.
+            inventory = self.adapter.put(provider_url + "/inventories", json={
+                "resource_provider_generation": provider["generation"],
+                "inventories": {SLOT: {"total": capacity}},
+            }).json()
 
-        # 4. trait: tipo e posizione come etichette, es. dht11 e aula3
-        # i trait vogliono solo maiuscole quindi uso .upper()
-        traits = ["CUSTOM_SENSOR_" + sensor_type.upper(),
-                  "CUSTOM_LOCATION_" + location.upper()]
-        # crea i trait in Placement, se ci sono gia' non fa niente
-        for trait in traits:
-            self.adapter.put("/traits/" + trait)
-        # attacca i trait al provider
-        self.adapter.put(provider_url + "/traits", json={
-            "resource_provider_generation": inventory["resource_provider_generation"],
-            "traits": traits,
-        })
+            # 4. trait: tipo e posizione come etichette, es. dht11 e aula3
+            # i trait vogliono solo maiuscole quindi uso .upper()
+            traits = ["CUSTOM_SENSOR_" + sensor_type.upper(),
+                      "CUSTOM_LOCATION_" + location.upper()]
+            # crea i trait in Placement, se ci sono gia' non fa niente
+            for trait in traits:
+                self.adapter.put("/traits/" + trait)
+            # attacca i trait al provider
+            self.adapter.put(provider_url + "/traits", json={
+                "resource_provider_generation": inventory["resource_provider_generation"],
+                "traits": traits,
+            })
+        except ks_exc.ClientException:
+            # elimina il resource provider
+            self.adapter.delete(provider_url)
+            # raise rilancia l'errore, lo gestisce api.py
+            raise
 
         # l'uuid del provider e' anche l'id del dispositivo in Quasar
         return provider["uuid"]
