@@ -2,9 +2,8 @@
 Test dell'API di Quasar (quasar/api.py).
 Le richieste vanno direttamente all'app Flask, senza Apache, uWSGI e keystonemiddleware.
 
-Gira il codice vero di api.py, con una CA di prova e SQLite al posto di MySQL.
-E' finto solo Placement (FakePlacement): placement.py si prova a mano
-contro il Placement vero.
+Qui si testa il codice di api.py, con una CA di prova e SQLite al posto di MySQL.
+Mentre placement.py si prova a mano contro il Placement vero.
 """
 
 import unittest

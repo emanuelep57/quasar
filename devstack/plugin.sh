@@ -20,6 +20,13 @@ function configure_quasar {
     rm -f $QUASAR_CONF
     configure_keystone_authtoken_middleware $QUASAR_CONF quasar
     configure_keystoneauth $QUASAR_CONF quasar placement
+    # scrive in quasar.conf le sezioni [database] e [ca], lette da wsgi.py:
+    #   [database]
+    #   connection = mysql+pymysql://root:secret@127.0.0.1/quasar?charset=utf8
+    #   [ca]
+    #   ca_dir = /opt/stack/data/quasar/ca
+    iniset $QUASAR_CONF database connection $(database_connection_url quasar)
+    iniset $QUASAR_CONF ca ca_dir $QUASAR_CA_DIR
     write_uwsgi_config "$QUASAR_UWSGI_CONF" "$QUASAR_UWSGI" "/quasar" "" "quasar-api"
 }
 
