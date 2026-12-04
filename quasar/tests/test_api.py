@@ -3,21 +3,33 @@ Test dell'API di Quasar (quasar/api.py).
 Le richieste vanno direttamente all'app Flask, senza Apache, uWSGI e keystonemiddleware.
 
 Qui si testa il codice di api.py, con una CA di prova e SQLite al posto di MySQL.
-Mentre placement.py si prova a mano contro il Placement vero.
 """
 
 import unittest
 
 from cryptography import x509
 from keystoneauth1 import exceptions as ks_exc
+from oslo_config import cfg
 import sqlalchemy as sa
 
 from quasar import api
 from quasar import db
+from quasar import policy
 from quasar.tests.test_ca import make_ca, make_csr
 
 # uuid che il Placement finto da' a ogni dispositivo creato
 DEVICE_ID = "11111111-2222-3333-4444-555555555555"
+
+# header di chi chiama. nel servizio vero li prendiamo tramite keystonemiddleware dal token:
+# X-Project-Id = progetto del token, X-Roles = ruoli in quel progetto.
+MEMBER = {"X-Project-Id": "progetto-demo", "X-Roles": "member,reader"}
+# un utente di progetto-demo che puo' solo leggere
+READER = {"X-Project-Id": "progetto-demo", "X-Roles": "reader"}
+# un member di un altro progetto
+ALTRO_MEMBER = {"X-Project-Id": "altro-progetto", "X-Roles": "member,reader"}
+# l'admin, nel suo progetto
+ADMIN = {"X-Project-Id": "progetto-admin",
+         "X-Roles": "admin,manager,member,reader"}
 
 
 class FakePlacement:
@@ -28,6 +40,10 @@ class FakePlacement:
         self.created = []
         # se True, create_device da' errore come Placement
         self.fail = False
+        # un elemento per ogni delete_device ricevuta
+        self.deleted = []
+        # se True, il dispositivo e' in uso da un progetto e Placement non lo cancella
+        self.allocated = False
 
     def create_device(self, name, sensor_type, location, capacity):
         """Come quello vero: crea il dispositivo e restituisce l'uuid del provider."""
@@ -36,6 +52,13 @@ class FakePlacement:
             raise ks_exc.ClientException("placement non disponibile")
         self.created.append((name, sensor_type, location, capacity))
         return DEVICE_ID
+
+    def delete_device(self, device_id):
+        """cancella il provider del dispositivo."""
+        if self.allocated:
+            # l'errore di keystoneauth1 quando Placement risponde 409
+            raise ks_exc.Conflict("il provider ha allocazioni")
+        self.deleted.append(device_id)
 
 
 def device_body(name="esp32-aula3", cn="esp32-aula3"):
@@ -50,8 +73,12 @@ def device_body(name="esp32-aula3", cn="esp32-aula3"):
     }
 
 
-class PostDevicesTest(unittest.TestCase):
-    """POST /v1/devices: registrazione di un dispositivo."""
+class ApiTest(unittest.TestCase):
+    """Base dei test: prepara l'app con i pezzi di prova (niente test qui)."""
+
+    # unittest lancia setUp prima di ogni test e poi tutte le funzioni test_...
+    # assertEqual(a, b): il test fallisce se a e b sono diversi
+    # assertIn(a, b) / assertNotIn(a, b): fallisce se a non e' / e' dentro b
 
     def setUp(self):
         """App con la CA di prova e il suo client di prova, nuovi per ogni test."""
@@ -61,20 +88,39 @@ class PostDevicesTest(unittest.TestCase):
         self.engine = sa.create_engine("sqlite://")
         db.create_tables(self.engine)
         self.placement = FakePlacement()
+        # permessi: le regole vere di policy.py. oslo.policy vuole una
+        # configurazione gia' letta, qui vuota (nessun file)
+        conf = cfg.ConfigOpts()
+        conf([], default_config_files=[])
+        enforcer = policy.create_enforcer(conf)
         # la stessa app del servizio vero, ma con i pezzi di prova
-        app = api.create_app(self.engine, self.placement,
+        app = api.create_app(self.engine, self.placement, enforcer,
                              self.ca_cert_pem, ca_key_pem)
         # restituisce un client di prova fornito da flask
         self.client = app.test_client()
+
+    def add_device(self, device_id, name, project_id):
+        """Mette un dispositivo direttamente nel database, senza passare dall'API."""
+        with self.engine.begin() as conn:
+            conn.execute(db.devices.insert().values(
+                id=device_id, name=name, project_id=project_id))
+
+    def device_rows(self):
+        """Tutte le righe della tabella devices (SELECT * FROM devices)."""
+        with self.engine.connect() as conn:
+            return conn.execute(sa.select(db.devices)).all()
+
+
+class PostDevicesTest(ApiTest):
+    """POST /v1/devices: registrazione di un dispositivo."""
 
     def test_registrazione_201(self):
         """Test che simula la registrazione di un dispositivo con successo: 201, certificato e CA."""
         # il progetto progetto-demo registra esp32-aula3 con un corpo completo
         # (device_body: nome e CN uguali, tipo dht11, posizione aula3, capacita' 2).
-        # headers= aggiunge un header alla richiesta: X-Project-Id nel servizio vero
-        # lo mette keystonemiddleware dal token, qui lo mettiamo noi
+        # headers= aggiunge gli header alla richiesta: qui quelli di un member
         resp = self.client.post("/v1/devices", json=device_body(),
-                                headers={"X-Project-Id": "progetto-demo"})
+                                headers=MEMBER)
         # 201 = creato
         self.assertEqual(201, resp.status_code)
 
@@ -109,7 +155,8 @@ class PostDevicesTest(unittest.TestCase):
         # la CSR chiede esp32-aula3, il dispositivo viene registrato come pippo.
         # json= mette il dizionario nel corpo della richiesta come JSON
         resp = self.client.post("/v1/devices",
-                                json=device_body(name="pippo", cn="esp32-aula3"))
+                                json=device_body(name="pippo", cn="esp32-aula3"),
+                                headers=MEMBER)
         # 400 = richiesta sbagliata da parte di chi chiama
         self.assertEqual(400, resp.status_code)
         # il motivo e' il CN, non un campo sbagliato del corpo
@@ -122,14 +169,14 @@ class PostDevicesTest(unittest.TestCase):
         body = device_body()
         # toglie il campo dal dizionario
         del body["capacity"]
-        resp = self.client.post("/v1/devices", json=body)
+        resp = self.client.post("/v1/devices", json=body, headers=MEMBER)
         self.assertEqual(400, resp.status_code)
         self.assertIn("capacity", resp.get_json()["error"])
 
     def test_nome_gia_usato_409(self):
         """Secondo dispositivo con un nome gia' registrato: 409 e nessun certificato."""
         # stesso progetto per tutte e due le richieste
-        headers = {"X-Project-Id": "progetto-demo"}
+        headers = MEMBER
 
         # 1. prima registrazione di esp32-aula3: va bene (201), quindi ora
         # esp32-aula3 e' nella tabella devices e il Placement finto ha una chiamata.
@@ -154,7 +201,7 @@ class PostDevicesTest(unittest.TestCase):
         # il Placement finto da' errore
         self.placement.fail = True
         resp = self.client.post("/v1/devices", json=device_body(),
-                                headers={"X-Project-Id": "progetto-demo"})
+                                headers=MEMBER)
 
         # 502 = errore di un servizio dietro Quasar (Placement)
         self.assertEqual(502, resp.status_code)
@@ -164,3 +211,90 @@ class PostDevicesTest(unittest.TestCase):
         with self.engine.connect() as conn:
             rows = conn.execute(sa.select(db.devices)).all()
         self.assertEqual([], rows)
+
+    def test_senza_member_403(self):
+        """Chi puo' solo leggere non registra: 403 e niente creato."""
+        resp = self.client.post("/v1/devices", json=device_body(),
+                                headers=READER)
+        # 403 = sei autenticato ma non hai il permesso
+        self.assertEqual(403, resp.status_code)
+        self.assertEqual([], self.placement.created)
+        self.assertEqual([], self.device_rows())
+
+
+class GetDevicesTest(ApiTest):
+    """GET /v1/devices: elenco dei dispositivi."""
+
+    def setUp(self):
+        """Due dispositivi: uno di progetto-demo e uno di altro-progetto."""
+        # prima il setUp di ApiTest, che prepara l'app
+        super().setUp()
+        self.add_device("id-demo", "esp32-aula3", "progetto-demo")
+        self.add_device("id-altro", "esp32-aula5", "altro-progetto")
+
+    def test_elenco_del_proprio_progetto(self):
+        """Un utente vede solo i dispositivi del suo progetto."""
+        resp = self.client.get("/v1/devices", headers=READER)
+        self.assertEqual(200, resp.status_code)
+        self.assertEqual(
+            [{"id": "id-demo", "name": "esp32-aula3",
+              "project_id": "progetto-demo"}],
+            resp.get_json()["devices"])
+
+    def test_admin_vede_tutti(self):
+        """L'admin vede i dispositivi di tutti i progetti."""
+        resp = self.client.get("/v1/devices", headers=ADMIN)
+        # solo i nomi, per leggere meglio
+        names = [d["name"] for d in resp.get_json()["devices"]]
+        self.assertEqual(["esp32-aula3", "esp32-aula5"], sorted(names))
+
+    def test_senza_ruoli_403(self):
+        """Un token senza ruoli nel progetto non vede niente: 403."""
+        resp = self.client.get("/v1/devices",
+                               headers={"X-Project-Id": "progetto-demo",
+                                        "X-Roles": ""})
+        self.assertEqual(403, resp.status_code)
+
+
+class DeleteDevicesTest(ApiTest):
+    """DELETE /v1/devices/<id>: cancellazione di un dispositivo."""
+
+    def setUp(self):
+        """Un dispositivo di progetto-demo."""
+        # prima il setUp di ApiTest, che prepara l'app
+        super().setUp()
+        self.add_device("id-demo", "esp32-aula3", "progetto-demo")
+
+    def test_proprietario_cancella_204(self):
+        """Il proprietario cancella: 204, via da Placement e dal database."""
+        resp = self.client.delete("/v1/devices/id-demo", headers=MEMBER)
+        # 204 = fatto, risposta senza corpo
+        self.assertEqual(204, resp.status_code)
+        # il Placement finto ha ricevuto la cancellazione di id-demo
+        self.assertEqual(["id-demo"], self.placement.deleted)
+        self.assertEqual([], self.device_rows())
+
+    def test_admin_cancella_204(self):
+        """L'admin cancella anche dispositivi di altri progetti."""
+        resp = self.client.delete("/v1/devices/id-demo", headers=ADMIN)
+        self.assertEqual(204, resp.status_code)
+        self.assertEqual([], self.device_rows())
+
+    def test_altro_progetto_403(self):
+        """Un member di un altro progetto non cancella: 403 e niente cambia."""
+        resp = self.client.delete("/v1/devices/id-demo", headers=ALTRO_MEMBER)
+        self.assertEqual(403, resp.status_code)
+        self.assertEqual([], self.placement.deleted)
+        self.assertEqual(1, len(self.device_rows()))
+
+    def test_inesistente_404(self):
+        """Id che non esiste: 404."""
+        resp = self.client.delete("/v1/devices/non-esiste", headers=MEMBER)
+        self.assertEqual(404, resp.status_code)
+
+    def test_in_uso_409(self):
+        """Dispositivo in uso da un progetto: Placement rifiuta, 409, la riga resta."""
+        self.placement.allocated = True
+        resp = self.client.delete("/v1/devices/id-demo", headers=MEMBER)
+        self.assertEqual(409, resp.status_code)
+        self.assertEqual(1, len(self.device_rows()))

@@ -5,7 +5,6 @@ Legge /etc/quasar/quasar.conf, prepara database, CA e
 Placement, crea l'app Flask e ci mette davanti keystonemiddleware.
 """
 
-
 import os
 
 # keystoneauth1: libreria di OpenStack per chiamare gli altri servizi
@@ -17,10 +16,12 @@ from keystoneauth1 import loading as ks_loading
 from keystonemiddleware import auth_token
 # oslo.config: libreria di OpenStack che legge i file .conf
 from oslo_config import cfg
+# libreria per usare il database da python
 import sqlalchemy as sa
 
 from quasar import api
 from quasar import placement
+from quasar import policy
 
 
 # i valori vengono letti da quasar.conf e restano nella variabile conf in memoria, 
@@ -28,7 +29,7 @@ from quasar import placement
 conf = cfg.ConfigOpts()
 
 # dice a conf quali opzioni cercare nel file: connection in [database] e
-# ca_dir in [ca]. il file non e' ancora letto, per ora valgono None
+# ca_dir in [ca]. StrOpt = opzione di testo, group = la sezione.
 conf.register_opts([cfg.StrOpt("connection")], group="database")
 conf.register_opts([cfg.StrOpt("ca_dir")], group="ca")
 
@@ -38,15 +39,16 @@ conf.register_opts([cfg.StrOpt("ca_dir")], group="ca")
 ks_loading.register_auth_conf_options(conf, "placement")
 ks_loading.register_session_conf_options(conf, "placement")
 
-# fin qui abbiamo solo detto cosa cercare: ora apre davvero quasar.conf e mette
-# i valori nelle opzioni di conf
+# dopo aver registrato le opzioni da cercare, ora apre quasar.conf e mette
+# i valori nelle opzioni di conf.
+# [] = nessuna opzione da riga di comando
 conf([], default_config_files=["/etc/quasar/quasar.conf"])
 
 # engine: l'oggetto di SQLAlchemy che si collega a MySQL con quell'indirizzo
 engine = sa.create_engine(conf.database.connection)
 
 # legge /opt/stack/data/quasar/ca/ca.crt e ca.key
-# "rb" = in byte, come li vuole cryptography
+# "rb" = in byte, come li vuole cryptography.
 with open(os.path.join(conf.ca.ca_dir, "ca.crt"), "rb") as f:
     ca_cert_pem = f.read()
 with open(os.path.join(conf.ca.ca_dir, "ca.key"), "rb") as f:
@@ -55,17 +57,22 @@ with open(os.path.join(conf.ca.ca_dir, "ca.key"), "rb") as f:
 # Creiamo l'oggetto adapter per parlare con Placement
 # 1. auth: prende utente e password di quasar da [placement] e chiede il token a Keystone
 auth = ks_loading.load_auth_from_conf_options(conf, "placement")
-# 2. session: getisce le richieste HTTP e ci mette il token preso da auth
+# 2. session: gestisce le richieste HTTP e ci mette il token preso da auth
 session = ks_loading.load_session_from_conf_options(conf, "placement", auth=auth)
-# 3. adapter: invia le richieste all'indirizzo di Placement
+# 3. adapter: invia le richieste all'indirizzo di Placement, che trova nel catalogo di
+# service_type = quale servizio, interface = quale indirizzo (quello pubblico)
 placement_adapter = adapter.Adapter(session=session, service_type="placement",
                                     interface="public")
 
-# l'app Flask con i pezzi necessari: database, Placement e CA.
-app = api.create_app(engine, placement.Placement(placement_adapter),
+# permessi: le regole di policy.py
+enforcer = policy.create_enforcer(conf)
+
+# l'app Flask con i pezzi necessari: database, Placement, permessi e CA
+app = api.create_app(engine, placement.Placement(placement_adapter), enforcer,
                      ca_cert_pem, ca_key_pem)
 
-# keystonemiddleware davanti all'app Flask: senza un token valido risponde 401.
-# La configurazione la legge dalla sezione [keystone_authtoken] di
-# /etc/quasar/quasar.conf
+# mette keystonemiddleware davanti all'app Flask: a ogni richiesta chiede a Keystone
+# se il token di chi chiama e' valido. se non lo e' risponde 401.
+# Keystone risponde a richieste autenticate, quindi keystonemiddleware usa utente e
+# password di quasar, scritti in /etc/quasar/quasar.conf
 application = auth_token.AuthProtocol(app, {"oslo_config_project": "quasar"})

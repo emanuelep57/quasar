@@ -1,53 +1,61 @@
 #!/bin/bash
 # Quasar - plugin DevStack
 
-# install: installa Quasar e le dipendenze di requirements.txt
+# install: installa Quasar e le dipendenze di requirements.txt.
 function install_quasar {
+    # fa pip install -e: python usa il codice direttamente da questa cartella
     setup_develop $QUASAR_DIR
 }
 
-# post-config: crea /etc/quasar, scrive quasar.conf e prepara uWSGI e Apache.
-# install -d crea /etc/quasar gia' di proprieta' di stack (mkdir + chown in un comando),
-# quasar.conf si riscrive da zero a ogni stack.sh
-# configure_keystone_authtoken_middleware scrive [keystone_authtoken]: le credenziali
-# dell'utente quasar con cui keystonemiddleware controlla il token di chi chiama quasar-api
-# configure_keystoneauth scrive [placement]: lo stesso utente quasar, con cui quasar-api
-# chiede a Keystone un token suo per chiamare Placement
-# write_uwsgi_config scrive quasar-uwsgi.ini e aggiunge ad Apache la regola
-# "le richieste con /quasar vanno gestite da uWSGI".
+# post-config: crea /etc/quasar, scrive quasar.conf e prepara uWSGI e Apache
 function configure_quasar {
+    # crea la cartella /etc/quasar, di proprieta' dell'utente linux stack
     sudo install -d -o $STACK_USER $QUASAR_CONF_DIR
+    # cancella il vecchio quasar.conf prima di ricrearlo
     rm -f $QUASAR_CONF
+
+    # scrive la sezione [keystone_authtoken] in quasar.conf: utente e password di quasar e
+    # indirizzo di Keystone. la usa keystonemiddleware per controllare i token
     configure_keystone_authtoken_middleware $QUASAR_CONF quasar
+    # scrive la sezione [placement] in quasar.conf, con gli stessi dati.
+    # la usa wsgi.py per chiamare Placement
     configure_keystoneauth $QUASAR_CONF quasar placement
-    # scrive in quasar.conf le sezioni [database] e [ca], lette da wsgi.py:
-    #   [database]
-    #   connection = mysql+pymysql://root:secret@127.0.0.1/quasar?charset=utf8
-    #   [ca]
-    #   ca_dir = /opt/stack/data/quasar/ca
+
+    # scrive la sezione [database] in quasar.conf: connection = indirizzo del database.
+    # la usa wsgi.py per collegarsi a MySQL
     iniset $QUASAR_CONF database connection $(database_connection_url quasar)
+    # scrive la sezione [ca] in quasar.conf: ca_dir = cartella della CA.
+    # la usa wsgi.py per leggere certificato e chiave della CA
     iniset $QUASAR_CONF ca ca_dir $QUASAR_CA_DIR
+
+    # scrive il file di configurazione di uWSGI e dice ad Apache di mandare a uWSGI
+    # le richieste che iniziano con /quasar. gli argomenti:
+    # 1. il file da scrivere (/etc/quasar/quasar-uwsgi.ini)
+    # 2. l'app da avviare (la variabile application di wsgi.py)
+    # 3. l'indirizzo a cui risponde
+    # 4. vuoto: uWSGI non apre una porta sua, le richieste arrivano da Apache
+    # 5. il nome del servizio
     write_uwsgi_config "$QUASAR_UWSGI_CONF" "$QUASAR_UWSGI" "/quasar" "" "quasar-api"
 }
 
 # post-config: crea il database di Quasar e le sue tabelle
 function init_quasar_db {
-    # funzione di DevStack: elimina e ricrea vuoto il database col nome che gli passiamo
+    # elimina il database quasar e lo ricrea vuoto
     recreate_database quasar
     # lancia db.py, che crea le tabelle, con il python del venv di DevStack.
-    # database_connection_url (DevStack) prende la parte dell'indirizzo uguale per
-    # tutti i database (tipo, utente, password, host) e ci aggiunge il nome quasar.
-    # db.py usa questo indirizzo per creare l'engine
+    # gli passa l'indirizzo del database: database_connection_url prende la parte uguale
+    # per tutti i database (tipo, utente, password, host) e ci aggiunge il nome quasar
     $(get_python_exec_prefix)/python -m quasar.db "$(database_connection_url quasar)"
 }
 
-# post-config: crea l'utente di servizio quasar, con il solo ruolo service nel progetto service
-# (basta per controllare i token e per usare Placement, senza i permessi di admin),
-# e registra Quasar nel catalogo di Keystone (servizio + endpoint).
-# l'endpoint è l'indirizzo http://192.168.XXX.XXX/quasar nella regione RegionOne (default per single-region)
+# post-config: crea l'utente quasar e registra Quasar nel catalogo di Keystone
 function create_quasar_accounts {
+    # crea l'utente quasar in Keystone, con il ruolo service nel progetto service:
+    # basta per controllare i token e usare Placement, senza essere admin
     create_service_user "quasar"
+    # aggiunge Quasar all'elenco dei servizi: nome, tipo, descrizione
     get_or_create_service "quasar" "$QUASAR_SERVICE_TYPE" "Quasar - Sensors as a Service"
+    # aggiunge l'indirizzo di Quasar (http://192.168.XXX.XXX/quasar): servizio, regione, indirizzo
     get_or_create_endpoint "quasar" "$REGION_NAME" "$SERVICE_PROTOCOL://$SERVICE_HOST/quasar"
 }
 
@@ -55,6 +63,7 @@ function create_quasar_accounts {
 # solo se manca, poiché rigenerarla a ogni stack.sh
 # invaliderebbe i certificati gia' caricati sui dispositivi.
 function create_quasar_ca {
+    # se ca.crt non c'e'
     if [ ! -r $QUASAR_CA_DIR/ca.crt ]; then
         # crea la cartella ma ci entra solo l'utente "stack", la chiave non e' mai leggibile da altri
         mkdir -p -m 700 $QUASAR_CA_DIR
@@ -74,7 +83,10 @@ function create_quasar_ca {
 # post-config: certificato del broker firmato dalla CA interna, rifatto a ogni stack.sh.
 # i dispositivi verificano il broker con il certificato della CA, quindi per loro non cambia niente
 function create_quasar_broker_cert {
+    # cartella dei certificati di mosquitto
     local certs=/etc/mosquitto/certs
+    # indirizzi del broker da scrivere nel certificato: quello della VM, quello locale
+    # e quelli in piu' messi in local.conf (QUASAR_BROKER_ADDRESSES)
     local addresses="IP:$SERVICE_HOST,IP:127.0.0.1"
     if [ -n "$QUASAR_BROKER_ADDRESSES" ]; then
         addresses="$addresses,$QUASAR_BROKER_ADDRESSES"
@@ -92,41 +104,46 @@ function create_quasar_broker_cert {
     sudo cp $QUASAR_CA_DIR/ca.crt $certs/quasar-ca.crt
 }
 
-# post-config: configurazione di Mosquitto per i dispositivi, copiata in conf.d
-# (il mosquitto.conf del pacchetto legge tutta la cartella con include_dir).
-# mosquitto legge la configurazione solo all'avvio, quindi si riavvia
+# post-config: configura Mosquitto per i dispositivi
 function configure_quasar_broker {
+    # copia la nostra configurazione in conf.d, la cartella che mosquitto legge all'avvio
     sudo cp $QUASAR_DIR/devstack/files/mosquitto-quasar.conf /etc/mosquitto/conf.d/quasar.conf
+    # riavvia mosquitto per fargliela leggere
     sudo systemctl restart mosquitto
 }
 
-
-# extra: crea e avvia l'unita' systemd devstack@quasar-api, che lancia uWSGI.
-# poi aspetta che /quasar risponda: se non risponde ferma stack.sh con un errore
+# extra: avvia quasar-api
 function start_quasar {
+    # crea e avvia il servizio devstack@quasar-api: nome del servizio e comando da lanciare.
+    # il comando e' uWSGI con il suo file di configurazione
     run_process "quasar-api" "$(which uwsgi) --procname-prefix quasar --ini $QUASAR_UWSGI_CONF"
+    # aspetta che /quasar risponda, se non risponde ferma stack.sh con un errore
     if ! wait_for_service $SERVICE_TIMEOUT $SERVICE_PROTOCOL://$SERVICE_HOST/quasar; then
         die $LINENO "quasar-api non si e' avviato"
     fi
 }
 
-# unstack: ferma il processo uWSGI
+# unstack: ferma quasar-api
 function stop_quasar {
     stop_process "quasar-api"
 }
 
-# clean: toglie la regola di Apache, il file di uWSGI, la CA di quasar e la configurazione di mosquitto
+# clean: cancella i file creati dal plugin
 function cleanup_quasar {
+    # la regola di Apache per /quasar
     sudo rm -f $(apache_site_config_for quasar-api)
+    # il file di configurazione di uWSGI
     remove_uwsgi_config "$QUASAR_UWSGI_CONF" "quasar-api"
+    # la CA
     rm -rf "$QUASAR_CA_DIR"
+    # configurazione e certificati di mosquitto, poi lo riavvia
     sudo rm -f /etc/mosquitto/conf.d/quasar.conf /etc/mosquitto/certs/quasar-*
     sudo systemctl restart mosquitto
 }
 
-
-
-# smistamento: $1 e' il modo (stack, unstack, clean), $2 la fase
+# Diverse fasi gestite da devstack
+# $1 = cosa sta facendo (stack, unstack, clean), $2 = la fase di stack.sh.
+# qui scegliamo quali funzioni chiamare
 if is_service_enabled quasar-api; then
 
     if [[ "$1" == "stack" && "$2" == "pre-install" ]]; then
@@ -138,9 +155,9 @@ if is_service_enabled quasar-api; then
 
     elif [[ "$1" == "stack" && "$2" == "post-config" ]]; then
         echo_summary "Quasar: post-config"
-	create_quasar_ca
-	create_quasar_broker_cert
-	configure_quasar_broker
+        create_quasar_ca
+        create_quasar_broker_cert
+        configure_quasar_broker
         configure_quasar
         init_quasar_db
         create_quasar_accounts

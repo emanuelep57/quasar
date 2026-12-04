@@ -5,14 +5,14 @@ Tipo, posizione e capacita' dei dispositivi si trovano in Placement.
 Qui teniamo solamente l'informazione su di chi e' il dispositivo.
 """
 
-import sys
 
+import sys
 import sqlalchemy as sa
 
-# contenitore delle tabelle di Quasar: create_tables le crea tutte insieme
+# contenitore delle tabelle
 metadata = sa.MetaData()
 
-# un dispositivo registrato per riga
+# un dispositivo registrato per riga.
 devices = sa.Table(
     "devices", metadata,
     # uuid del resource provider del dispositivo in Placement
@@ -25,11 +25,15 @@ devices = sa.Table(
 )
 
 
-def create_tables(engine):
-    """Crea le tabelle di Quasar nel database dell'engine."""
+def create_tables(engine: sa.Engine):
+    """Crea le tabelle di Quasar.
+
+    engine: il collegamento al database
+    """
+    # crea la tabella devices se non esiste gia'
     metadata.create_all(engine)
 
 
 if __name__ == "__main__":
-    # lanciato come programma dal plugin
+    # lanciato da plugin.sh con l'URL del database come argomento
     create_tables(sa.create_engine(sys.argv[1]))

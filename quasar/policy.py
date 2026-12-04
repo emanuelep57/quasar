@@ -1,0 +1,47 @@
+"""
+Permessi di quasar-api con oslo.policy
+
+oslo.policy e' la libreria di OpenStack che gestisce i permessi
+
+Ogni azione ha una regola che dice chi la puo' fare, in base ai ruoli che
+l'utente ha nel progetto. chi e' admin e' anche member,
+chi e' member e' anche reader.
+"""
+
+from oslo_config import cfg
+from oslo_policy import policy
+
+# definizione delle regole. ognuna si scrive con policy.RuleDefault(nome, condizione)
+#
+# il nome viene scritto nella forma servizio:risorsa:azione.
+# (sarà il nome che api.py passa a enforcer.authorize() per controllare i permessi)
+#
+# condizione: chi puo' fare l'azione
+#   role:member                  chi chiama ha il ruolo member
+#   project_id:%(project_id)s    il progetto di chi chiama deve essere
+#                                uguale a quello dove è registrato il dispostivo
+RULES = [
+    # vedere i dispositivi: basta reader
+    policy.RuleDefault("quasar:devices:list", "role:reader"),
+    # registrare un dispositivo: bisogna essere member del progetto
+    # l'id del progetto viene preso automaticamente dal token del chiamante
+    policy.RuleDefault("quasar:devices:create", "role:member"),
+    # cancellare: l'admin, oppure un member del progetto proprietario.
+    # va verificato l'id, per evitare IDOR
+    policy.RuleDefault("quasar:devices:delete",
+                       "role:admin or (role:member and project_id:%(project_id)s)"),
+]
+
+
+def create_enforcer(conf: cfg.ConfigOpts) -> policy.Enforcer:
+    """
+    Crea l'enforcer: l'oggetto di oslo.policy che gestisce ogni richiesta.
+    wsgi.py lo crea all'avvio e lo passa a api.py, che lo usa in authorize().
+
+    conf: la configurazione letta da quasar.conf
+    """
+    # conf e' obbligatorio per oslo.policy, ma non lo useremo
+    enforcer = policy.Enforcer(conf)
+    # le regole saranno presenti in memoria dentro l'oggetto enforcer
+    enforcer.register_defaults(RULES)
+    return enforcer

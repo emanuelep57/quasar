@@ -72,6 +72,7 @@ class SignCsrTest(unittest.TestCase):
     def test_csr_con_nome_diverso_rifiutata(self):
         """CN diverso dal nome: nessun certificato con il nome di un altro."""
         # la CSR chiede esp32-aula3, il dispositivo viene registrato come pippo
+        # assertRaises: il test passa solo se sign_csr da' ValueError
         with self.assertRaises(ValueError):
             ca.sign_csr(make_csr("esp32-aula3"), "pippo",
                         self.ca_cert_pem, self.ca_key_pem)

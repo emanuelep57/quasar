@@ -1,11 +1,13 @@
 """
-Chiamate di Quasar a Placement: registra un dispositivo in Placement.
+Chiamate di Quasar a Placement: crea e cancella i dispositivi.
 
 Gli indirizzi (/resource_providers) sono quelli dell'API di Placement
 """
 
 # errori di keystoneauth1, la libreria con cui parliamo con Placement
 from keystoneauth1 import exceptions as ks_exc
+# l'oggetto che manda le richieste a Placement, lo crea wsgi.py
+from keystoneauth1.adapter import Adapter
 
 # versione dell'API di Placement
 MICROVERSION = "latest"
@@ -18,15 +20,24 @@ SLOT = "CUSTOM_SENSOR_SLOT"
 class Placement:
     """Placement vero, usato da quasar-api (nei test c'e' FakePlacement)."""
 
-    def __init__(self, adapter):
+    def __init__(self, adapter: Adapter):
         # adapter: oggetto di keystoneauth1 che manda le richieste HTTP a Placement.
         # ci mette da solo il token dell'utente quasar e conosce l'indirizzo di Placement
         self.adapter = adapter
         # la versione dell'API va in tutte le richieste fatte con questo adapter
         self.adapter.default_microversion = MICROVERSION
 
-    def create_device(self, name, sensor_type, location, capacity):
-        """Crea il provider del dispositivo con inventario e trait; restituisce l'uuid."""
+
+    def create_device(self, name: str, sensor_type: str, location: str,
+                      capacity: int) -> str:
+        """
+        Crea il provider del dispositivo con inventario e trait; restituisce l'uuid.
+
+        name: nome del dispositivo, es. esp32-aula3
+        sensor_type: tipo di sensore, es. dht11
+        location: posizione, es. aula3
+        capacity: quanti progetti possono usarlo insieme
+        """
 
         # 1. crea il provider con il nome del dispositivo
         # .json() trasforma la risposta in un dizionario, es.
@@ -41,11 +52,14 @@ class Placement:
         # ks_exc.ClientException e' l'errore di keystoneauth1 quando Placement
         # risponde con un errore
         try:
-            # 2. crea la resource class CUSTOM_SENSOR_SLOT
+            # 2. crea la resource class CUSTOM_SENSOR_SLOT, se c'e' gia' non fa niente
             self.adapter.put("/resource_classes/" + SLOT)
 
             # 3. inventario: il provider ha capacity posti di CUSTOM_SENSOR_SLOT
             # e' una modifica del provider, quindi va mandata la sua generation.
+            # la generation e' un numero che cambia a ogni modifica del provider. 
+            # se non e' quello attuale Placement rifiuta, 
+            # perche' qualcun altro l'ha modificato nel frattempo.
             # la risposta contiene la generation nuova.
             inventory = self.adapter.put(provider_url + "/inventories", json={
                 "resource_provider_generation": provider["generation"],
@@ -72,3 +86,13 @@ class Placement:
 
         # l'uuid del provider e' anche l'id del dispositivo in Quasar
         return provider["uuid"]
+
+    def delete_device(self, device_id: str):
+        """Cancella il provider del dispositivo da Placement.
+
+        device_id: id del dispositivo, cioe' l'uuid del suo provider
+        """
+        # se il dispositivo
+        # e' in uso da qualche progetto Placement risponde 409 (ks_exc.Conflict)
+        # e non lo cancella
+        self.adapter.delete("/resource_providers/" + device_id)

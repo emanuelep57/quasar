@@ -1,16 +1,21 @@
-# Quasar - API REST del servizio quasar-api
+"""
+Quasar - API REST del servizio quasar-api
+"""
 
 import flask
 import jsonschema
-# errori di keystoneauth1, la libreria con cui parliamo con Placement
+# errori di keystoneauth1, la libreria per interfacciarsi con Placement
 from keystoneauth1 import exceptions as ks_exc
+# libreria dei permessi
+from oslo_policy import policy
 import sqlalchemy as sa
 
 from quasar import ca
 from quasar import db
+from quasar.placement import Placement
 
-# com'e' fatto il corpo di POST /v1/devices
-# tutti i campi obbligatori
+# come deve essere fatto il JSON di POST /v1/devices.
+# additionalProperties    False = campi diversi da questi vengono rifiutati
 DEVICE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -19,6 +24,7 @@ DEVICE_SCHEMA = {
         # la CSR in PEM, come testo
         "csr": {"type": "string"},
         # tipo di sensore e posizione, es. "dht11" e "aula3"
+        # (il primo "type" e' il nome del campo, il secondo il tipo del valore)
         # solo lettere, cifre e _: diventano trait di Placement (CUSTOM_SENSOR_DHT11)
         "type": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},
         "location": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},
@@ -30,29 +36,68 @@ DEVICE_SCHEMA = {
 }
 
 
-def create_app(engine, placement, ca_cert_pem, ca_key_pem):
-    # costruisce e restituisce l'applicazione Flask.
-    # wsgi.py la crea all'avvio.
-    # engine: il database
-    # placement: l'oggetto che crea i dispositivi in Placement
-    # ca_cert_pem e ca_key_pem: certificato e chiave della CA, in PEM
+def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforcer,
+               ca_cert_pem: bytes, ca_key_pem: bytes) -> flask.Flask:
+    """Costruisce e restituisce l'applicazione Flask.
+
+    engine: il database
+    placement: l'oggetto che crea e cancella i dispositivi in Placement
+    enforcer: controlla i permessi con le regole di policy.py
+    ca_cert_pem e ca_key_pem: certificato e chiave della CA, in PEM
+    """
     app = flask.Flask(__name__)
 
-    # GET /  (dietro Apache diventa /quasar/)
-    # radice pubblica: dice quali versioni dell'API esistono,
+    def caller() -> dict:
+        """Chi sta chiamando, preso dagli header che keystonemiddleware mette dal token.
+
+        X-Project-Id = progetto del token, X-Roles = ruoli in quel progetto
+        """
+        roles = flask.request.headers.get("X-Roles", "").split(",")
+        return {"project_id": flask.request.headers.get("X-Project-Id"),
+                "roles": roles}
+
+    def authorize(rule: str, project_id: str):
+        """Controlla se chi effettua la chiamata ha il permesso.
+
+        rule: nome della regola definita in policy.py, es. "quasar:devices:delete"
+        project_id: progetto proprietario del dispositivo
+        """
+        # enforcer.authorize e' la funzione di oslo.policy, le passiamo:
+        # 1. il nome della regola registrata
+        # 2. il progetto a cui appartiene dispositivo
+        # 3. il progetto e ruoli di chi chiama
+        # 4. do_raise=True: se il permesso manca da' l'errore PolicyNotAuthorized
+        enforcer.authorize(rule, {"project_id": project_id}, caller(),
+                           do_raise=True)
+
+    @app.errorhandler(policy.PolicyNotAuthorized)
+    def forbidden(error):
+        """Quando una route da' PolicyNotAuthorized, Flask risponde con:
+        403, ovvero autenticato ma senza il permesso necessario.
+        """
+        return flask.jsonify({"error": "forbidden"}), 403
+
     @app.route("/")
     def versions():
-        # jsonify trasforma il dizionario in JSON
+        """Dice quali versioni dell'API esistono."""
+        # jsonify trasforma il dizionario in JSON.
         return flask.jsonify({
             "versions": [
                 {"id": "v1", "status": "CURRENT"},
             ]
         })
 
-    # POST /v1/devices: registra un dispositivo e firma la sua CSR.
-    # il proprietario manda un JSON fatto come dice DEVICE_SCHEMA
     @app.route("/v1/devices", methods=["POST"])
     def create_device():
+        """Registra un dispositivo e firma la sua CSR.
+
+        il proprietario manda un JSON fatto come specificato in DEVICE_SCHEMA
+        """
+        # progetto di chi registra: sara' il proprietario del dispositivo
+        project_id = caller()["project_id"]
+        # serve il ruolo member
+        authorize("quasar:devices:create", project_id)
+
         # corpo della richiesta: il JSON diventa un dizionario python
         body = flask.request.get_json()
         try:
@@ -62,11 +107,10 @@ def create_app(engine, placement, ca_cert_pem, ca_key_pem):
             # e.message e' il motivo, es. "'capacity' is a required property"
             return flask.jsonify({"error": e.message}), 400
 
-        # nome gia' registrato restituisce 409 (conflict) prima di firmare,
+        # se il nome è già registrato restituisce 409 (conflict),
         # cosi' non esce un secondo certificato con lo stesso CN.
-        # cerca nella tabella devices una riga con
-        # questo nome (SELECT * FROM devices WHERE name = ...); first() da' la
-        # prima riga trovata, o None se non ce n'e'
+        # db.devices.c.name = colonna name della tabella devices
+        # senza .c sarebbe il nome della tabella, e il doppione non verrebbe trovato
         with engine.connect() as conn:
             existing = conn.execute(sa.select(db.devices).where(
                 db.devices.c.name == body["name"])).first()
@@ -80,11 +124,10 @@ def create_app(engine, placement, ca_cert_pem, ca_key_pem):
             cert_pem = ca.sign_csr(body["csr"].encode(), body["name"],
                                    ca_cert_pem, ca_key_pem)
         except ValueError as e:
-            # sign_csr ha rifiutato la CSR (illeggibile o con il CN di un altro):
-            # e' un errore di chi chiama, quindi 400 con il motivo preso dall'errore
+            # sign_csr ha rifiutato la CSR (illeggibile o CN diverso dal nome del dispositivo):
             return flask.jsonify({"error": str(e)}), 400
 
-        # crea il dispositivo in Placement (provider, inventario, trait):
+        # crea il dispositivo in Placement:
         # restituisce l'uuid del provider, che usiamo anche come id del dispositivo
         try:
             device_id = placement.create_device(body["name"], body["type"],
@@ -93,10 +136,9 @@ def create_app(engine, placement, ca_cert_pem, ca_key_pem):
             # Placement ha risposto con un errore o non si raggiunge: quindi
             # restituiamo 502 (bad gateway) e un messaggio di errore
             return flask.jsonify({"error": "placement error"}), 502
-        # progetto di chi ha registrato: lo mette keystonemiddleware dal token
-        project_id = flask.request.headers["X-Project-Id"]
-        # scrive di chi e' il dispositivo. engine.begin() apre una transazione
-        # e fa il commit all'uscita dal with
+        
+        # Inserisce la riga nel database di Quasar, con l'id del provider,
+        # il nome del dispositivo e il progetto proprietario.
         with engine.begin() as conn:
             conn.execute(db.devices.insert().values(
                 id=device_id, name=body["name"], project_id=project_id))
@@ -111,4 +153,60 @@ def create_app(engine, placement, ca_cert_pem, ca_key_pem):
             "ca_certificate": ca_cert_pem.decode(),
         }), 201
 
+    @app.route("/v1/devices", methods=["GET"])
+    def list_devices():
+        """Elenco dei dispositivi del progetto di chi chiama. l'admin li vede tutti."""
+        user = caller()
+        # serve il ruolo reader nel proprio progetto
+        authorize("quasar:devices:list", user["project_id"])
+
+        # prepara la query che prende tutti i dispositivi
+        query = sa.select(db.devices)
+        # chi non è admin può vedere solo quelli del suo progetto
+        if "admin" not in user["roles"]:
+            query = query.where(db.devices.c.project_id == user["project_id"])
+        # esegue la query: all() da' tutte le righe trovate
+        with engine.connect() as conn:
+            rows = conn.execute(query).all()
+
+        #restituisce una lista di dizionari, uno per ogni riga trovata. 
+        # jsonify trasforma in JSON.
+        return flask.jsonify({"devices": [
+            {"id": row.id, "name": row.name, "project_id": row.project_id}
+            for row in rows
+        ]})
+
+    @app.route("/v1/devices/<device_id>", methods=["DELETE"])
+    def delete_device(device_id: str):
+        """Cancella un dispositivo da Placement e dal database.
+
+        device_id: id del dispositivo, preso dall'indirizzo
+        """
+        # cerca il dispositivo
+        with engine.connect() as conn:
+            device = conn.execute(sa.select(db.devices).where(
+                db.devices.c.id == device_id)).first()
+        # 404 = non esiste
+        if device is None:
+            return flask.jsonify({"error": "device not found"}), 404
+
+        # bisogna essere admin o member del progetto proprietario del dispositivo
+        authorize("quasar:devices:delete", device.project_id)
+
+        try:
+            placement.delete_device(device_id)
+        except ks_exc.Conflict:
+            # Placement risponde 409 se il dispositivo è in uso da qualche progetto
+            return flask.jsonify({"error": "device in use"}), 409
+        except ks_exc.ClientException:
+            # altri errori generici
+            return flask.jsonify({"error": "placement error"}), 502
+
+        # cancella la riga dal database di Quasar.
+        with engine.begin() as conn:
+            conn.execute(db.devices.delete().where(db.devices.c.id == device_id))
+        # 204 = Done, risposta senza corpo
+        return "", 204
+
+    # l'app e' pronta: la restituisce a wsgi.py, che l'ha chiesta
     return app
