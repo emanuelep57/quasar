@@ -310,6 +310,7 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
         Il proprietario rifiuta una richiesta o toglie un accesso gia' approvato.
 
         tutti e due cancellano la riga: il progetto torna come prima di chiedere.
+        se il progetto sta usando il dispositivo, prima si rilascia l'allocazione.
         device_id: id del dispositivo, project_id: progetto da togliere,
         tutti e due presi dall'indirizzo
         """
@@ -322,16 +323,29 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
         # solo un member del progetto proprietario del dispositivo
         authorize("quasar:access:manage", device.project_id)
 
-        #elimina la riga della richiesta di accesso o dell'accesso approvato.
+        # la riga da togliere: serve leggerla per sapere se c'e' un consumer
+        with engine.connect() as conn:
+            access = conn.execute(sa.select(db.access).where(
+                db.access.c.device_id == device_id,
+                db.access.c.project_id == project_id)).first()
+        # la richiesta non esiste o e' gia' stata rifiutata
+        if access is None:
+            return flask.jsonify({"error": "access request not found"}), 404
+
+        # il progetto sta usando il dispositivo: prima si libera il posto in
+        # Placement, se no resterebbe occupato senza piu' nessuno che lo rilascia
+        if access.consumer_id is not None:
+            try:
+                placement.release(access.consumer_id)
+            except ks_exc.ClientException:
+                # la riga resta con il consumer: si puo' riprovare
+                return flask.jsonify({"error": "placement error"}), 502
+
+        # elimina la riga della richiesta di accesso o dell'accesso approvato
         with engine.begin() as conn:
-            result = conn.execute(db.access.delete().where(
+            conn.execute(db.access.delete().where(
                 db.access.c.device_id == device_id,
                 db.access.c.project_id == project_id))
-        
-        # 0 righe cancellate: la richiesta non è stata trovata 
-        # (non esiste o e' gia' stata rifiutata)
-        if result.rowcount == 0:
-            return flask.jsonify({"error": "access request not found"}), 404
 
         # 204 = fatto, risposta senza corpo
         return "", 204

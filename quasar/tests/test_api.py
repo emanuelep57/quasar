@@ -457,6 +457,8 @@ class AccessManageTest(ApiTest):
                                   headers=MEMBER)
         self.assertEqual(204, resp.status_code)
         self.assertEqual([], self.access_rows())
+        # il progetto non stava usando il dispositivo: niente da rilasciare
+        self.assertEqual([], self.placement.released)
 
     def test_richiedente_non_cancella_403(self):
         """Il progetto che ha chiesto non puo' cancellare la riga: 403, resta."""
@@ -464,6 +466,31 @@ class AccessManageTest(ApiTest):
                                   headers=ALTRO_MEMBER)
         self.assertEqual(403, resp.status_code)
         self.assertEqual(1, len(self.access_rows()))
+
+    def test_toglie_accesso_in_uso_rilascia(self):
+        """Il proprietario toglie l'accesso a chi sta usando il dispositivo:
+        204, l'allocazione viene rilasciata in Placement e la riga sparisce."""
+        # cambia la riga del setUp: altro-progetto approvato e in uso
+        with self.engine.begin() as conn:
+            conn.execute(db.access.update().values(approved=True,
+                                                   consumer_id=CONSUMER_ID))
+        resp = self.client.delete("/v1/devices/id-demo/access/altro-progetto",
+                                  headers=MEMBER)
+        self.assertEqual(204, resp.status_code)
+        self.assertEqual([CONSUMER_ID], self.placement.released)
+        self.assertEqual([], self.access_rows())
+
+    def test_toglie_accesso_placement_fallisce_502(self):
+        """Placement da' errore nel rilascio: 502 e la riga resta, si puo' riprovare."""
+        with self.engine.begin() as conn:
+            conn.execute(db.access.update().values(approved=True,
+                                                   consumer_id=CONSUMER_ID))
+        self.placement.fail = True
+        resp = self.client.delete("/v1/devices/id-demo/access/altro-progetto",
+                                  headers=MEMBER)
+        self.assertEqual(502, resp.status_code)
+        self.assertEqual([("id-demo", "altro-progetto", True, CONSUMER_ID)],
+                         self.access_rows())
 
     def test_rifiuto_inesistente_404(self):
         """Rifiutare un progetto che non ha chiesto l'accesso: 404."""
