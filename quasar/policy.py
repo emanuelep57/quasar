@@ -41,6 +41,8 @@ RULES = [
     # usare un dispositivo a cui si ha l'accesso approvato: bisogna essere
     # member, chi ha solo reader non occupa posti
     policy.RuleDefault("quasar:allocation:create", "role:member"),
+    # smettere di usare il dispositivo: member, come per iniziare a usarlo
+    policy.RuleDefault("quasar:allocation:delete", "role:member"),
 ]
 
 

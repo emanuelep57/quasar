@@ -52,6 +52,8 @@ class FakePlacement:
         self.allocations = []
         # se True, i posti del dispositivo sono finiti e Placement risponde 409
         self.full = False
+        # un elemento per ogni release ricevuta: l'uuid del consumer
+        self.released = []
 
     def create_device(self, name, sensor_type, location, capacity):
         """Come quello vero: crea il dispositivo e restituisce l'uuid del provider."""
@@ -77,6 +79,12 @@ class FakePlacement:
             raise ks_exc.Conflict("posti finiti")
         self.allocations.append((device_id, project_id, user_id))
         return CONSUMER_ID
+
+    def release(self, consumer_id):
+        """Come quello vero: cancella l'allocazione del consumer."""
+        if self.fail:
+            raise ks_exc.ClientException("placement non disponibile")
+        self.released.append(consumer_id)
 
 
 def device_body(name="esp32-aula3", cn="esp32-aula3"):
@@ -533,3 +541,56 @@ class AllocationTest(ApiTest):
         self.assertEqual(502, resp.status_code)
         self.assertEqual([("id-demo", "altro-progetto", True, None)],
                          self.access_rows())
+
+
+class ReleaseTest(ApiTest):
+    """DELETE /v1/devices/<id>/allocation: il progetto smette di usare il
+    dispositivo e il posto torna libero in Placement."""
+
+    def setUp(self):
+        """Un dispositivo di progetto-demo."""
+        super().setUp()
+        self.add_device("id-demo", "esp32-aula3", "progetto-demo")
+
+    def test_rilascio_204(self):
+        """Il progetto rilascia: 204, allocazione cancellata, consumer tolto."""
+        self.add_access("id-demo", "altro-progetto", approved=True,
+                        consumer_id=CONSUMER_ID)
+        resp = self.client.delete("/v1/devices/id-demo/allocation",
+                                  headers=ALTRO_MEMBER)
+        self.assertEqual(204, resp.status_code)
+        # Placement ha ricevuto il consumer da cancellare
+        self.assertEqual([CONSUMER_ID], self.placement.released)
+        # l'accesso resta, ma il dispositivo non e' piu' in uso
+        self.assertEqual([("id-demo", "altro-progetto", True, None)],
+                         self.access_rows())
+
+    def test_non_in_uso_404(self):
+        """Il progetto non sta usando il dispositivo: 404 senza chiamare Placement."""
+        self.add_access("id-demo", "altro-progetto", approved=True)
+        resp = self.client.delete("/v1/devices/id-demo/allocation",
+                                  headers=ALTRO_MEMBER)
+        self.assertEqual(404, resp.status_code)
+        self.assertEqual([], self.placement.released)
+
+    def test_placement_fallisce_502(self):
+        """Placement da' errore: 502 e il consumer resta, cosi' si puo' riprovare."""
+        self.add_access("id-demo", "altro-progetto", approved=True,
+                        consumer_id=CONSUMER_ID)
+        self.placement.fail = True
+        resp = self.client.delete("/v1/devices/id-demo/allocation",
+                                  headers=ALTRO_MEMBER)
+        self.assertEqual(502, resp.status_code)
+        self.assertEqual([("id-demo", "altro-progetto", True, CONSUMER_ID)],
+                         self.access_rows())
+
+    def test_senza_member_403(self):
+        """Chi puo' solo leggere non rilascia: 403 e il consumer resta."""
+        self.add_access("id-demo", "altro-progetto", approved=True,
+                        consumer_id=CONSUMER_ID)
+        resp = self.client.delete("/v1/devices/id-demo/allocation",
+                                  headers={"X-Project-Id": "altro-progetto",
+                                           "X-User-Id": "utente-altro",
+                                           "X-Roles": "reader"})
+        self.assertEqual(403, resp.status_code)
+        self.assertEqual([], self.placement.released)

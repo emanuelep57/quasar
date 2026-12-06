@@ -122,3 +122,11 @@ class Placement:
             "consumer_type": CONSUMER_TYPE,
         })
         return consumer_id
+
+    def release(self, consumer_id: str):
+        """Cancella l'allocazione del consumer: il posto torna libero.
+
+        consumer_id: uuid del consumer, salvato da Quasar in access.consumer_id
+        """
+        # DELETE /allocations/<consumer>: toglie tutto quello che il consumer usa
+        self.adapter.delete("/allocations/" + consumer_id)

@@ -393,5 +393,49 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
         return flask.jsonify({"device_id": device_id,
                               "project_id": project_id}), 201
 
+    @app.route("/v1/devices/<device_id>/allocation", methods=["DELETE"])
+    def delete_allocation(device_id: str):
+        """Il progetto di chi chiama smette di usare un dispositivo.
+
+        il posto torna libero in Placement; l'accesso approvato resta,
+        quindi il progetto puo' tornare a usarlo con una POST.
+        device_id: id del dispositivo, preso dall'indirizzo
+        """
+        project_id = caller()["project_id"]
+
+        with engine.connect() as conn:
+            device = conn.execute(sa.select(db.devices).where(
+                db.devices.c.id == device_id)).first()
+        if device is None:
+            return flask.jsonify({"error": "device not found"}), 404
+
+        # serve il ruolo member
+        authorize("quasar:allocation:delete", project_id)
+
+        # la riga di questo progetto, solo se sta usando il dispositivo
+        with engine.connect() as conn:
+            access = conn.execute(sa.select(db.access).where(
+                db.access.c.device_id == device_id,
+                db.access.c.project_id == project_id,
+                db.access.c.consumer_id.is_not(None))).first()
+        # 404 = non c'e' un'allocazione da rilasciare
+        if access is None:
+            return flask.jsonify({"error": "allocation not found"}), 404
+
+        try:
+            placement.release(access.consumer_id)
+        except ks_exc.ClientException:
+            # il consumer resta nella riga: il rilascio si puo' riprovare
+            return flask.jsonify({"error": "placement error"}), 502
+
+        # toglie il consumer: il dispositivo non e' piu' in uso dal progetto
+        with engine.begin() as conn:
+            conn.execute(db.access.update().where(
+                db.access.c.device_id == device_id,
+                db.access.c.project_id == project_id).values(consumer_id=None))
+
+        # 204 = fatto, risposta senza corpo
+        return "", 204
+
     # l'app e' pronta: la restituisce a wsgi.py, che l'ha chiesta
     return app
