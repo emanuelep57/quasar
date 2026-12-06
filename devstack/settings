@@ -29,3 +29,5 @@ QUASAR_UWSGI_CONF=$QUASAR_CONF_DIR/quasar-uwsgi.ini
 QUASAR_CA_DIR=${QUASAR_CA_DIR:-$DATA_DIR/quasar/ca}
 # indirizzi con cui i dispositivi raggiungono il broker
 QUASAR_BROKER_ADDRESSES=${QUASAR_BROKER_ADDRESSES:-}
+# utente admin della dynamic security di mosquitto, usato da quasar-api
+QUASAR_BROKER_ADMIN=quasar-admin

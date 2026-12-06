@@ -27,6 +27,11 @@ function configure_quasar {
     # scrive la sezione [ca] in quasar.conf: ca_dir = cartella della CA.
     # la usa wsgi.py per leggere certificato e chiave della CA
     iniset $QUASAR_CONF ca ca_dir $QUASAR_CA_DIR
+    # scrive la sezione [broker]: utente admin della dynamic security e sua password
+    # la usa quasar-api per collegarsi al broker sulla porta 1883 e dare e
+    # togliere i permessi
+    iniset $QUASAR_CONF broker username $QUASAR_BROKER_ADMIN
+    iniset $QUASAR_CONF broker password $SERVICE_PASSWORD
 
     # scrive il file di configurazione di uWSGI e dice ad Apache di mandare a uWSGI
     # le richieste che iniziano con /quasar. gli argomenti:
@@ -104,10 +109,25 @@ function create_quasar_broker_cert {
     sudo cp $QUASAR_CA_DIR/ca.crt $certs/quasar-ca.crt
 }
 
-# post-config: configura Mosquitto per i dispositivi
+# post-config: configura Mosquitto per dispositivi, progetti e quasar-api
 function configure_quasar_broker {
     # copia la nostra configurazione in conf.d, la cartella che mosquitto legge all'avvio
     sudo cp $QUASAR_DIR/devstack/files/mosquitto-quasar.conf /etc/mosquitto/conf.d/quasar.conf
+
+    # file JSON della dynamic security: utenti, ruoli e permessi sui topic.
+    # sta in /var/lib/mosquitto, la cartella dei dati di mosquitto
+    local dynsec=/var/lib/mosquitto/dynamic-security.json
+    # rifatto a ogni stack.sh
+    # init si rifiuta di sovrascrivere un file che esiste, quindi prima lo cancella
+    sudo rm -f $dynsec
+    # mosquitto_ctrl dynsec init crea una nuova configurazione della dynamic security
+    # poi specifichiamo dove creare il file, con un solo utente: l'admin
+    # (con la password dei servizi di DevStack),
+    # che puo' mandare comandi alla dynamic security. quasar-api lo usa
+    # per creare gli utenti e dare e togliere i ruoli
+    sudo mosquitto_ctrl dynsec init $dynsec $QUASAR_BROKER_ADMIN $SERVICE_PASSWORD
+    # il file deve essere di mosquitto, che lo riscrive a ogni modifica
+    sudo chown mosquitto:mosquitto $dynsec
     # riavvia mosquitto per fargliela leggere
     sudo systemctl restart mosquitto
 }
@@ -138,6 +158,7 @@ function cleanup_quasar {
     rm -rf "$QUASAR_CA_DIR"
     # configurazione e certificati di mosquitto, poi lo riavvia
     sudo rm -f /etc/mosquitto/conf.d/quasar.conf /etc/mosquitto/certs/quasar-*
+    sudo rm -f /var/lib/mosquitto/dynamic-security.json
     sudo systemctl restart mosquitto
 }
 
