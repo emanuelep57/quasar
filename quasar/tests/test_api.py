@@ -113,6 +113,12 @@ class ApiTest(unittest.TestCase):
         with self.engine.connect() as conn:
             return conn.execute(sa.select(db.devices)).all()
 
+    def add_access(self, device_id, project_id, approved=False):
+        """Mette una richiesta di accesso direttamente nel database, senza l'API."""
+        with self.engine.begin() as conn:
+            conn.execute(db.access.insert().values(
+                device_id=device_id, project_id=project_id, approved=approved))
+
     def access_rows(self):
         """Tutte le righe della tabella access (SELECT * FROM access)."""
         with self.engine.connect() as conn:
@@ -290,11 +296,13 @@ class DeleteDevicesTest(ApiTest):
         self.assertEqual(["id-demo"], self.placement.deleted)
         self.assertEqual([], self.device_rows())
 
-    def test_admin_cancella_204(self):
-        """L'admin cancella anche dispositivi di altri progetti."""
+    def test_admin_di_altro_progetto_403(self):
+        """L'admin del cloud non cancella i dispositivi degli altri progetti: 403."""
+        # ADMIN ha admin nel suo progetto, progetto-admin, non in progetto-demo
         resp = self.client.delete("/v1/devices/id-demo", headers=ADMIN)
-        self.assertEqual(204, resp.status_code)
-        self.assertEqual([], self.device_rows())
+        self.assertEqual(403, resp.status_code)
+        self.assertEqual([], self.placement.deleted)
+        self.assertEqual(1, len(self.device_rows()))
 
     def test_altro_progetto_403(self):
         """Un member di un altro progetto non cancella: 403 e niente cambia."""
@@ -365,3 +373,73 @@ class AccessRequestTest(ApiTest):
                                          "X-Roles": "reader"})
         self.assertEqual(403, resp.status_code)
         self.assertEqual([], self.access_rows())
+
+
+class AccessManageTest(ApiTest):
+    """GET /v1/devices/<id>/access, PUT e DELETE /v1/devices/<id>/access/<progetto>:
+    il proprietario vede le richieste, le approva o le rifiuta."""
+
+    def setUp(self):
+        """Un dispositivo di progetto-demo e una richiesta di altro-progetto."""
+        super().setUp()
+        self.add_device("id-demo", "esp32-aula3", "progetto-demo")
+        self.add_access("id-demo", "altro-progetto")
+
+    def test_proprietario_vede_le_richieste(self):
+        """Il proprietario vede chi ha chiesto l'accesso e se e' approvato."""
+        resp = self.client.get("/v1/devices/id-demo/access", headers=MEMBER)
+        self.assertEqual(200, resp.status_code)
+        self.assertEqual([{"project_id": "altro-progetto", "approved": False}],
+                         resp.get_json()["access"])
+
+    def test_altro_progetto_non_vede_403(self):
+        """Chi non e' del progetto proprietario non vede le richieste: 403."""
+        resp = self.client.get("/v1/devices/id-demo/access",
+                               headers=ALTRO_MEMBER)
+        self.assertEqual(403, resp.status_code)
+
+    def test_proprietario_approva_200(self):
+        """Il proprietario approva: 200 e la riga diventa approvata."""
+        # il progetto da approvare e' nell'indirizzo, dopo /access/
+        resp = self.client.put("/v1/devices/id-demo/access/altro-progetto",
+                               headers=MEMBER)
+        self.assertEqual(200, resp.status_code)
+        self.assertEqual([("id-demo", "altro-progetto", True)],
+                         self.access_rows())
+
+    def test_richiedente_non_si_approva_403(self):
+        """Il progetto che ha chiesto non puo' approvarsi da solo: 403."""
+        resp = self.client.put("/v1/devices/id-demo/access/altro-progetto",
+                               headers=ALTRO_MEMBER)
+        self.assertEqual(403, resp.status_code)
+        # la richiesta resta in attesa
+        self.assertEqual([("id-demo", "altro-progetto", False)],
+                         self.access_rows())
+
+    def test_richiesta_inesistente_404(self):
+        """Approvare un progetto che non ha chiesto l'accesso: 404, niente creato."""
+        resp = self.client.put("/v1/devices/id-demo/access/terzo-progetto",
+                               headers=MEMBER)
+        self.assertEqual(404, resp.status_code)
+        self.assertEqual(1, len(self.access_rows()))
+
+    def test_proprietario_rifiuta_204(self):
+        """Il proprietario rifiuta: 204 e la riga sparisce."""
+        resp = self.client.delete("/v1/devices/id-demo/access/altro-progetto",
+                                  headers=MEMBER)
+        self.assertEqual(204, resp.status_code)
+        self.assertEqual([], self.access_rows())
+
+    def test_richiedente_non_cancella_403(self):
+        """Il progetto che ha chiesto non puo' cancellare la riga: 403, resta."""
+        resp = self.client.delete("/v1/devices/id-demo/access/altro-progetto",
+                                  headers=ALTRO_MEMBER)
+        self.assertEqual(403, resp.status_code)
+        self.assertEqual(1, len(self.access_rows()))
+
+    def test_rifiuto_inesistente_404(self):
+        """Rifiutare un progetto che non ha chiesto l'accesso: 404."""
+        resp = self.client.delete("/v1/devices/id-demo/access/terzo-progetto",
+                                  headers=MEMBER)
+        self.assertEqual(404, resp.status_code)
+        self.assertEqual(1, len(self.access_rows()))

@@ -188,7 +188,7 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
         if device is None:
             return flask.jsonify({"error": "device not found"}), 404
 
-        # bisogna essere admin o member del progetto proprietario del dispositivo
+        # bisogna essere member del progetto proprietario del dispositivo
         authorize("quasar:devices:delete", device.project_id)
 
         try:
@@ -244,6 +244,97 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
         # 201 = creata la richiesta
         return flask.jsonify({"device_id": device_id, "project_id": project_id,
                               "approved": False}), 201
+
+    @app.route("/v1/devices/<device_id>/access", methods=["GET"])
+    def list_access(device_id: str):
+        """Il proprietario vede chi ha chiesto l'accesso al dispositivo.
+
+        ci sono le richieste in attesa e gli accessi gia' approvati
+        (le rifiutate no: il rifiuto cancella la riga).
+        device_id: id del dispositivo, preso dall'indirizzo
+        """
+        # cerca il dispositivo: 404 se non esiste
+        with engine.connect() as conn:
+            device = conn.execute(sa.select(db.devices).where(
+                db.devices.c.id == device_id)).first()
+        if device is None:
+            return flask.jsonify({"error": "device not found"}), 404
+
+        # solo un member del progetto proprietario del dispositivo
+        authorize("quasar:access:manage", device.project_id)
+
+        # resrituisce le richieste di accesso al dispositivo, approvate o no. 
+        # Rifiutate non ci sono piu'.
+        with engine.connect() as conn:
+            rows = conn.execute(sa.select(db.access).where(
+                db.access.c.device_id == device_id)).all()
+        return flask.jsonify({"access": [
+            {"project_id": row.project_id, "approved": row.approved}
+            for row in rows
+        ]})
+
+    @app.route("/v1/devices/<device_id>/access/<project_id>", methods=["PUT"])
+    def approve_access(device_id: str, project_id: str):
+        """Il proprietario approva la richiesta di accesso di un progetto.
+
+        device_id: id del dispositivo, project_id: progetto da approvare,
+        tutti e due presi dall'indirizzo
+        """
+        with engine.connect() as conn:
+            device = conn.execute(sa.select(db.devices).where(
+                db.devices.c.id == device_id)).first()
+        if device is None:
+            return flask.jsonify({"error": "device not found"}), 404
+
+        # solo un member del progetto proprietario del dispositivo:
+        # si passa il progetto del dispositivo
+        authorize("quasar:access:manage", device.project_id)
+
+        # approva la richiesta di accesso: cambia approved da False a True.
+        with engine.begin() as conn:
+            result = conn.execute(db.access.update().where(
+                db.access.c.device_id == device_id,
+                db.access.c.project_id == project_id).values(approved=True))
+        
+        # 0 righe aggiornate: la richiesta non è stata trovata 
+        # (non esiste o e' gia' approvata)
+        if result.rowcount == 0:
+            return flask.jsonify({"error": "access request not found"}), 404
+
+        return flask.jsonify({"device_id": device_id, "project_id": project_id,
+                              "approved": True})
+
+    @app.route("/v1/devices/<device_id>/access/<project_id>", methods=["DELETE"])
+    def delete_access(device_id: str, project_id: str):
+        """
+        Il proprietario rifiuta una richiesta o toglie un accesso gia' approvato.
+
+        tutti e due cancellano la riga: il progetto torna come prima di chiedere.
+        device_id: id del dispositivo, project_id: progetto da togliere,
+        tutti e due presi dall'indirizzo
+        """
+        with engine.connect() as conn:
+            device = conn.execute(sa.select(db.devices).where(
+                db.devices.c.id == device_id)).first()
+        if device is None:
+            return flask.jsonify({"error": "device not found"}), 404
+
+        # solo un member del progetto proprietario del dispositivo
+        authorize("quasar:access:manage", device.project_id)
+
+        #elimina la riga della richiesta di accesso o dell'accesso approvato.
+        with engine.begin() as conn:
+            result = conn.execute(db.access.delete().where(
+                db.access.c.device_id == device_id,
+                db.access.c.project_id == project_id))
+        
+        # 0 righe cancellate: la richiesta non è stata trovata 
+        # (non esiste o e' gia' stata rifiutata)
+        if result.rowcount == 0:
+            return flask.jsonify({"error": "access request not found"}), 404
+
+        # 204 = fatto, risposta senza corpo
+        return "", 204
 
     # l'app e' pronta: la restituisce a wsgi.py, che l'ha chiesta
     return app

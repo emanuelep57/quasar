@@ -26,13 +26,18 @@ RULES = [
     # registrare un dispositivo: bisogna essere member del progetto
     # l'id del progetto viene preso automaticamente dal token del chiamante
     policy.RuleDefault("quasar:devices:create", "role:member"),
-    # cancellare: l'admin, oppure un member del progetto proprietario.
-    # va verificato l'id, per evitare IDOR
+    # cancellare un dispositivo: solo un member del progetto proprietario.
+    # va verificato l'id, per evitare IDOR.
     policy.RuleDefault("quasar:devices:delete",
-                       "role:admin or (role:member and project_id:%(project_id)s)"),
+                       "role:member and project_id:%(project_id)s"),
     # chiedere l'accesso a un dispositivo di un altro progetto.
     # chi chiama deve avere member nel suo progetto
     policy.RuleDefault("quasar:access:create", "role:member"),
+    # vedere, approvare e rifiutare le richieste di accesso: solo un member del progetto
+    # proprietario, come la cancellazione. quindi chi ha chiesto l'accesso non 
+    # puo' approvarsi da solo
+    policy.RuleDefault("quasar:access:manage",
+                       "role:member and project_id:%(project_id)s"),
 ]
 
 
