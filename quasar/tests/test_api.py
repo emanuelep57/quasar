@@ -113,6 +113,11 @@ class ApiTest(unittest.TestCase):
         with self.engine.connect() as conn:
             return conn.execute(sa.select(db.devices)).all()
 
+    def access_rows(self):
+        """Tutte le righe della tabella access (SELECT * FROM access)."""
+        with self.engine.connect() as conn:
+            return conn.execute(sa.select(db.access)).all()
+
 
 class PostDevicesTest(ApiTest):
     """POST /v1/devices: registrazione di un dispositivo."""
@@ -309,3 +314,54 @@ class DeleteDevicesTest(ApiTest):
         resp = self.client.delete("/v1/devices/id-demo", headers=MEMBER)
         self.assertEqual(409, resp.status_code)
         self.assertEqual(1, len(self.device_rows()))
+
+    def test_cancella_anche_gli_accessi(self):
+        """Con il dispositivo spariscono anche le sue richieste di accesso."""
+        # altro-progetto chiede l'accesso a id-demo, poi il proprietario lo cancella
+        self.client.post("/v1/devices/id-demo/access", headers=ALTRO_MEMBER)
+        resp = self.client.delete("/v1/devices/id-demo", headers=MEMBER)
+        self.assertEqual(204, resp.status_code)
+        # nessuna riga di access rimasta a puntare a un dispositivo che non c'e' piu'
+        self.assertEqual([], self.access_rows())
+
+
+class AccessRequestTest(ApiTest):
+    """POST /v1/devices/<id>/access: un progetto chiede di usare un dispositivo."""
+
+    def setUp(self):
+        """Un dispositivo di progetto-demo."""
+        super().setUp()
+        self.add_device("id-demo", "esp32-aula3", "progetto-demo")
+
+    def test_richiesta_201(self):
+        """Un member di un altro progetto chiede l'accesso: 201 e riga non ancora approvata."""
+        # niente corpo: il dispositivo e' nell'indirizzo, il progetto nel token
+        resp = self.client.post("/v1/devices/id-demo/access",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(201, resp.status_code)
+        # una riga: dispositivo, progetto che chiede, in attesa del proprietario
+        self.assertEqual([("id-demo", "altro-progetto", False)],
+                         self.access_rows())
+
+    def test_richiesta_doppia_409(self):
+        """Lo stesso progetto chiede due volte: 409 e resta una sola riga."""
+        self.client.post("/v1/devices/id-demo/access", headers=ALTRO_MEMBER)
+        resp = self.client.post("/v1/devices/id-demo/access",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(409, resp.status_code)
+        self.assertEqual(1, len(self.access_rows()))
+
+    def test_dispositivo_inesistente_404(self):
+        """Accesso a un dispositivo che non esiste: 404 e nessuna riga."""
+        resp = self.client.post("/v1/devices/non-esiste/access",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(404, resp.status_code)
+        self.assertEqual([], self.access_rows())
+
+    def test_senza_member_403(self):
+        """Chi puo' solo leggere non chiede l'accesso: 403 e nessuna riga."""
+        resp = self.client.post("/v1/devices/id-demo/access",
+                                headers={"X-Project-Id": "altro-progetto",
+                                         "X-Roles": "reader"})
+        self.assertEqual(403, resp.status_code)
+        self.assertEqual([], self.access_rows())

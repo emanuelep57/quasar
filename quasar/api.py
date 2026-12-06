@@ -200,11 +200,50 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
             # altri errori generici
             return flask.jsonify({"error": "placement error"}), 502
 
-        # cancella la riga dal database di Quasar.
+        # cancella dal database di Quasar le richieste di accesso e il dispositivo.
+        # prima access: la ForeignKey impedisce di cancellare un dispositivo a cui
+        # puntano ancora delle righe. begin() = una sola transazione per le due delete
         with engine.begin() as conn:
+            conn.execute(db.access.delete().where(db.access.c.device_id == device_id))
             conn.execute(db.devices.delete().where(db.devices.c.id == device_id))
         # 204 = Done, risposta senza corpo
         return "", 204
+
+    @app.route("/v1/devices/<device_id>/access", methods=["POST"])
+    def request_access(device_id: str):
+        """Il progetto di chi chiama chiede di usare un dispositivo.
+
+        la richiesta resta non approvata finche' il proprietario non la approva.
+        device_id: id del dispositivo, preso dall'indirizzo
+        """
+        # progetto che chiede l'accesso
+        project_id = caller()["project_id"]
+
+        # cerca il dispositivo: 404 se non esiste
+        with engine.connect() as conn:
+            device = conn.execute(sa.select(db.devices).where(
+                db.devices.c.id == device_id)).first()
+        if device is None:
+            return flask.jsonify({"error": "device not found"}), 404
+
+        # serve il ruolo member
+        authorize("quasar:access:create", project_id)
+
+        # 409 se questo progetto ha gia' chiesto l'accesso, approvato o no
+        with engine.connect() as conn:
+            existing = conn.execute(sa.select(db.access).where(
+                db.access.c.device_id == device_id,
+                db.access.c.project_id == project_id)).first()
+        if existing is not None:
+            return flask.jsonify({"error": "access already requested"}), 409
+
+        with engine.begin() as conn:
+            conn.execute(db.access.insert().values(
+                device_id=device_id, project_id=project_id, approved=False))
+
+        # 201 = creata la richiesta
+        return flask.jsonify({"device_id": device_id, "project_id": project_id,
+                              "approved": False}), 201
 
     # l'app e' pronta: la restituisce a wsgi.py, che l'ha chiesta
     return app

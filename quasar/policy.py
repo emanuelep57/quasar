@@ -30,6 +30,9 @@ RULES = [
     # va verificato l'id, per evitare IDOR
     policy.RuleDefault("quasar:devices:delete",
                        "role:admin or (role:member and project_id:%(project_id)s)"),
+    # chiedere l'accesso a un dispositivo di un altro progetto.
+    # chi chiama deve avere member nel suo progetto
+    policy.RuleDefault("quasar:access:create", "role:member"),
 ]
 
 

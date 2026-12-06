@@ -1,8 +1,8 @@
 
 """
-Database di Quasar: i dispositivi registrati e il loro proprietario.
+Database di Quasar: i dispositivi registrati, il loro proprietario e le richieste di accesso.
 Tipo, posizione e capacita' dei dispositivi si trovano in Placement. 
-Qui teniamo solamente l'informazione su di chi e' il dispositivo.
+Qui teniamo di chi e' ogni dispositivo e chi ha chiesto di usarlo.
 """
 
 
@@ -24,13 +24,26 @@ devices = sa.Table(
     sa.Column("project_id", sa.String(255), nullable=False),
 )
 
+# richieste di accesso ai dispositivi, una riga per dispositivo e progetto
+# il rifiuto cancella la riga.
+access = sa.Table(
+    "access", metadata,
+    # ForeignKey: in MySQL la riga deve puntare a un dispositivo che esiste
+    sa.Column("device_id", sa.String(36), sa.ForeignKey("devices.id"),
+              primary_key=True),
+    # progetto che chiede l'accesso, preso da X-Project-Id
+    sa.Column("project_id", sa.String(255), primary_key=True),
+    # False = in attesa del proprietario, True = puo' usare il dispositivo.
+    sa.Column("approved", sa.Boolean, nullable=False),
+)
+
 
 def create_tables(engine: sa.Engine):
     """Crea le tabelle di Quasar.
 
     engine: il collegamento al database
     """
-    # crea la tabella devices se non esiste gia'
+    # crea le tabelle devices e access, se non esistono gia'
     metadata.create_all(engine)
 
 
