@@ -85,6 +85,7 @@ class ApiTest(unittest.TestCase):
         # CA di prova al posto di quella vera del plugin (vedi test_ca.py)
         self.ca_cert_pem, ca_key_pem = make_ca()
         # database SQLite in memoria al posto di MySQL, con la tabella devices
+        # di db.py. sta solo nella RAM e sparisce alla fine del test
         self.engine = sa.create_engine("sqlite://")
         db.create_tables(self.engine)
         self.placement = FakePlacement()
@@ -94,9 +95,11 @@ class ApiTest(unittest.TestCase):
         conf([], default_config_files=[])
         enforcer = policy.create_enforcer(conf)
         # la stessa app del servizio vero, ma con i pezzi di prova
+        # (nel servizio vero glieli passa wsgi.py: MySQL, Placement e CA veri)
         app = api.create_app(self.engine, self.placement, enforcer,
                              self.ca_cert_pem, ca_key_pem)
-        # restituisce un client di prova fornito da flask
+        # client di prova di flask: manda le richieste direttamente all'app,
+        # senza rete, Apache, uWSGI e keystonemiddleware
         self.client = app.test_client()
 
     def add_device(self, device_id, name, project_id):
@@ -227,26 +230,34 @@ class GetDevicesTest(ApiTest):
 
     def setUp(self):
         """Due dispositivi: uno di progetto-demo e uno di altro-progetto."""
-        # prima il setUp di ApiTest, che prepara l'app
+        # prima il setUp di ApiTest, che prepara l'app con SQLite in memoria
         super().setUp()
+        # due righe scritte direttamente nella tabella devices di SQLite,
+        # senza passare dall'API
         self.add_device("id-demo", "esp32-aula3", "progetto-demo")
         self.add_device("id-altro", "esp32-aula5", "altro-progetto")
 
-    def test_elenco_del_proprio_progetto(self):
-        """Un utente vede solo i dispositivi del suo progetto."""
+    def test_elenco_di_tutti(self):
+        """Ogni progetto vede tutti i dispositivi, con il progetto proprietario,
+        cosi' sa a quali puo' chiedere l'accesso.
+        """
+        # simula la richiesta del client che chiede i dispositivi
         resp = self.client.get("/v1/devices", headers=READER)
         self.assertEqual(200, resp.status_code)
-        self.assertEqual(
-            [{"id": "id-demo", "name": "esp32-aula3",
-              "project_id": "progetto-demo"}],
-            resp.get_json()["devices"])
 
-    def test_admin_vede_tutti(self):
-        """L'admin vede i dispositivi di tutti i progetti."""
-        resp = self.client.get("/v1/devices", headers=ADMIN)
-        # solo i nomi, per leggere meglio
-        names = [d["name"] for d in resp.get_json()["devices"]]
-        self.assertEqual(["esp32-aula3", "esp32-aula5"], sorted(names))
+        # deve vedere anche il dispositivo di altro-progetto
+        dispositivi_attesi = [
+            {"id": "id-demo", "name": "esp32-aula3",
+             "project_id": "progetto-demo"},
+            {"id": "id-altro", "name": "esp32-aula5",
+             "project_id": "altro-progetto"},
+        ]
+        # get_json() trasforma il corpo JSON della risposta in un dizionario
+        dispositivi_ricevuti = resp.get_json()["devices"]
+
+        # assertCountEqual: stessi elementi, in qualsiasi ordine
+        # (il database non garantisce l'ordine delle righe)
+        self.assertCountEqual(dispositivi_attesi, dispositivi_ricevuti)
 
     def test_senza_ruoli_403(self):
         """Un token senza ruoli nel progetto non vede niente: 403."""

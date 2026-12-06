@@ -155,19 +155,17 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
 
     @app.route("/v1/devices", methods=["GET"])
     def list_devices():
-        """Elenco dei dispositivi del progetto di chi chiama. l'admin li vede tutti."""
-        user = caller()
-        # serve il ruolo reader nel proprio progetto
-        authorize("quasar:devices:list", user["project_id"])
+        """Elenco di tutti i dispositivi, con il progetto proprietario.
 
-        # prepara la query che prende tutti i dispositivi
-        query = sa.select(db.devices)
-        # chi non è admin può vedere solo quelli del suo progetto
-        if "admin" not in user["roles"]:
-            query = query.where(db.devices.c.project_id == user["project_id"])
-        # esegue la query: all() da' tutte le righe trovate
+        tutti i progetti li vedono tutti: per usarne uno si chiede l'accesso
+        al proprietario
+        """
+        # serve il ruolo reader nel proprio progetto
+        authorize("quasar:devices:list", caller()["project_id"])
+
+        # SELECT * FROM devices: all() da' tutte le righe trovate
         with engine.connect() as conn:
-            rows = conn.execute(query).all()
+            rows = conn.execute(sa.select(db.devices)).all()
 
         #restituisce una lista di dizionari, uno per ogni riga trovata. 
         # jsonify trasforma in JSON.
