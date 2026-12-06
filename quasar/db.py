@@ -35,6 +35,9 @@ access = sa.Table(
     sa.Column("project_id", sa.String(255), primary_key=True),
     # False = in attesa del proprietario, True = puo' usare il dispositivo.
     sa.Column("approved", sa.Boolean, nullable=False),
+    # uuid del consumer dell'allocazione in Placement mentre il progetto usa
+    # il dispositivo; vuoto (NULL) = non in uso
+    sa.Column("consumer_id", sa.String(36)),
 )
 
 

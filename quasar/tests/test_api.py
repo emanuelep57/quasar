@@ -19,14 +19,18 @@ from quasar.tests.test_ca import make_ca, make_csr
 
 # uuid che il Placement finto da' a ogni dispositivo creato
 DEVICE_ID = "11111111-2222-3333-4444-555555555555"
+# uuid del consumer che il Placement finto da' a ogni allocazione
+CONSUMER_ID = "66666666-7777-8888-9999-000000000000"
 
 # header di chi chiama. nel servizio vero li prendiamo tramite keystonemiddleware dal token:
 # X-Project-Id = progetto del token, X-Roles = ruoli in quel progetto.
 MEMBER = {"X-Project-Id": "progetto-demo", "X-Roles": "member,reader"}
 # un utente di progetto-demo che puo' solo leggere
 READER = {"X-Project-Id": "progetto-demo", "X-Roles": "reader"}
-# un member di un altro progetto
-ALTRO_MEMBER = {"X-Project-Id": "altro-progetto", "X-Roles": "member,reader"}
+# un member di un altro progetto. X-User-Id = utente del token, serve
+# a Placement per le allocazioni
+ALTRO_MEMBER = {"X-Project-Id": "altro-progetto", "X-User-Id": "utente-altro",
+                "X-Roles": "member,reader"}
 # l'admin, nel suo progetto
 ADMIN = {"X-Project-Id": "progetto-admin",
          "X-Roles": "admin,manager,member,reader"}
@@ -44,6 +48,10 @@ class FakePlacement:
         self.deleted = []
         # se True, il dispositivo e' in uso da un progetto e Placement non lo cancella
         self.allocated = False
+        # un elemento per ogni allocate riuscita
+        self.allocations = []
+        # se True, i posti del dispositivo sono finiti e Placement risponde 409
+        self.full = False
 
     def create_device(self, name, sensor_type, location, capacity):
         """Come quello vero: crea il dispositivo e restituisce l'uuid del provider."""
@@ -59,6 +67,16 @@ class FakePlacement:
             # l'errore di keystoneauth1 quando Placement risponde 409
             raise ks_exc.Conflict("il provider ha allocazioni")
         self.deleted.append(device_id)
+
+    def allocate(self, device_id, project_id, user_id):
+        """Come quello vero: occupa un posto e restituisce l'uuid del consumer."""
+        if self.fail:
+            raise ks_exc.ClientException("placement non disponibile")
+        if self.full:
+            # Placement risponde 409 se non ci sono piu' posti liberi
+            raise ks_exc.Conflict("posti finiti")
+        self.allocations.append((device_id, project_id, user_id))
+        return CONSUMER_ID
 
 
 def device_body(name="esp32-aula3", cn="esp32-aula3"):
@@ -113,11 +131,13 @@ class ApiTest(unittest.TestCase):
         with self.engine.connect() as conn:
             return conn.execute(sa.select(db.devices)).all()
 
-    def add_access(self, device_id, project_id, approved=False):
+    def add_access(self, device_id, project_id, approved=False,
+                   consumer_id=None):
         """Mette una richiesta di accesso direttamente nel database, senza l'API."""
         with self.engine.begin() as conn:
             conn.execute(db.access.insert().values(
-                device_id=device_id, project_id=project_id, approved=approved))
+                device_id=device_id, project_id=project_id, approved=approved,
+                consumer_id=consumer_id))
 
     def access_rows(self):
         """Tutte le righe della tabella access (SELECT * FROM access)."""
@@ -348,7 +368,7 @@ class AccessRequestTest(ApiTest):
                                 headers=ALTRO_MEMBER)
         self.assertEqual(201, resp.status_code)
         # una riga: dispositivo, progetto che chiede, in attesa del proprietario
-        self.assertEqual([("id-demo", "altro-progetto", False)],
+        self.assertEqual([("id-demo", "altro-progetto", False, None)],
                          self.access_rows())
 
     def test_richiesta_doppia_409(self):
@@ -404,7 +424,7 @@ class AccessManageTest(ApiTest):
         resp = self.client.put("/v1/devices/id-demo/access/altro-progetto",
                                headers=MEMBER)
         self.assertEqual(200, resp.status_code)
-        self.assertEqual([("id-demo", "altro-progetto", True)],
+        self.assertEqual([("id-demo", "altro-progetto", True, None)],
                          self.access_rows())
 
     def test_richiedente_non_si_approva_403(self):
@@ -413,7 +433,7 @@ class AccessManageTest(ApiTest):
                                headers=ALTRO_MEMBER)
         self.assertEqual(403, resp.status_code)
         # la richiesta resta in attesa
-        self.assertEqual([("id-demo", "altro-progetto", False)],
+        self.assertEqual([("id-demo", "altro-progetto", False, None)],
                          self.access_rows())
 
     def test_richiesta_inesistente_404(self):
@@ -443,3 +463,73 @@ class AccessManageTest(ApiTest):
                                   headers=MEMBER)
         self.assertEqual(404, resp.status_code)
         self.assertEqual(1, len(self.access_rows()))
+
+
+class AllocationTest(ApiTest):
+    """POST /v1/devices/<id>/allocation: un progetto con l'accesso approvato
+    usa il dispositivo, cioe' occupa un posto in Placement."""
+
+    def setUp(self):
+        """Un dispositivo di progetto-demo."""
+        super().setUp()
+        self.add_device("id-demo", "esp32-aula3", "progetto-demo")
+
+    def test_accesso_approvato_201(self):
+        """Accesso approvato: 201, allocazione in Placement e consumer salvato."""
+        self.add_access("id-demo", "altro-progetto", approved=True)
+        resp = self.client.post("/v1/devices/id-demo/allocation",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(201, resp.status_code)
+        # Placement ha ricevuto dispositivo, progetto e utente del token
+        self.assertEqual([("id-demo", "altro-progetto", "utente-altro")],
+                         self.placement.allocations)
+        # l'uuid del consumer e' salvato nella riga: ora il dispositivo e' in uso
+        self.assertEqual([("id-demo", "altro-progetto", True, CONSUMER_ID)],
+                         self.access_rows())
+
+    def test_accesso_in_attesa_403(self):
+        """Richiesta non ancora approvata: 403 e Placement non viene chiamato."""
+        self.add_access("id-demo", "altro-progetto")
+        resp = self.client.post("/v1/devices/id-demo/allocation",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(403, resp.status_code)
+        self.assertEqual([], self.placement.allocations)
+
+    def test_senza_member_403(self):
+        """Chi puo' solo leggere non usa il dispositivo, anche con l'accesso: 403."""
+        self.add_access("id-demo", "altro-progetto", approved=True)
+        resp = self.client.post("/v1/devices/id-demo/allocation",
+                                headers={"X-Project-Id": "altro-progetto",
+                                         "X-User-Id": "utente-altro",
+                                         "X-Roles": "reader"})
+        self.assertEqual(403, resp.status_code)
+        self.assertEqual([], self.placement.allocations)
+
+    def test_gia_in_uso_409(self):
+        """Il progetto sta gia' usando il dispositivo: 409 senza chiamare Placement."""
+        self.add_access("id-demo", "altro-progetto", approved=True,
+                        consumer_id=CONSUMER_ID)
+        resp = self.client.post("/v1/devices/id-demo/allocation",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(409, resp.status_code)
+        self.assertEqual([], self.placement.allocations)
+
+    def test_posti_finiti_409(self):
+        """Placement non ha piu' posti: 409 e la riga resta senza consumer."""
+        self.add_access("id-demo", "altro-progetto", approved=True)
+        self.placement.full = True
+        resp = self.client.post("/v1/devices/id-demo/allocation",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(409, resp.status_code)
+        self.assertEqual([("id-demo", "altro-progetto", True, None)],
+                         self.access_rows())
+
+    def test_placement_fallisce_502(self):
+        """Placement da' errore: 502 e la riga resta senza consumer."""
+        self.add_access("id-demo", "altro-progetto", approved=True)
+        self.placement.fail = True
+        resp = self.client.post("/v1/devices/id-demo/allocation",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(502, resp.status_code)
+        self.assertEqual([("id-demo", "altro-progetto", True, None)],
+                         self.access_rows())

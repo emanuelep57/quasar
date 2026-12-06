@@ -336,5 +336,62 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
         # 204 = fatto, risposta senza corpo
         return "", 204
 
+    @app.route("/v1/devices/<device_id>/allocation", methods=["POST"])
+    def create_allocation(device_id: str):
+        """Il progetto di chi chiama inizia a usare un dispositivo.
+
+        serve l'accesso approvato dal proprietario. in Placement si occupa
+        un posto CUSTOM_SENSOR_SLOT del dispositivo: se sono finiti, 409.
+        device_id: id del dispositivo, preso dall'indirizzo
+        """
+        project_id = caller()["project_id"]
+
+        with engine.connect() as conn:
+            device = conn.execute(sa.select(db.devices).where(
+                db.devices.c.id == device_id)).first()
+        if device is None:
+            return flask.jsonify({"error": "device not found"}), 404
+
+        # serve il ruolo member
+        authorize("quasar:allocation:create", project_id)
+
+        # la riga di accesso di questo progetto, solo se approvata.
+        with engine.connect() as conn:
+            access = conn.execute(sa.select(db.access).where(
+                db.access.c.device_id == device_id,
+                db.access.c.project_id == project_id,
+                db.access.c.approved == True)).first()
+        if access is None:
+            return flask.jsonify({"error": "access not approved"}), 403
+
+        # c'e' gia' un consumer: il progetto sta gia' usando il dispositivo.
+        # non chiediamo un secondo posto a Placement
+        if access.consumer_id is not None:
+            return flask.jsonify({"error": "device already in use"}), 409
+
+        try:
+            # allocate scrive in Placement che un consumer nuovo occupa 1 posto
+            # il consumer è rappresentato da un uuid nuovo che ci restituisce allocate.
+            # Placement conta i posti occupati e rifiuta se superano la capacity.
+            # X-User-Id = utente del token: richiesto dall'API di Placement
+            consumer_id = placement.allocate(
+                device_id, project_id, flask.request.headers.get("X-User-Id"))
+        except ks_exc.Conflict:
+            # Placement risponde 409 se i posti (la capacity) sono tutti occupati
+            return flask.jsonify({"error": "no free slots"}), 409
+        except ks_exc.ClientException:
+            return flask.jsonify({"error": "placement error"}), 502
+
+        # salva il consumer: da qui il dispositivo risulta in uso dal progetto
+        with engine.begin() as conn:
+            conn.execute(db.access.update().where(
+                db.access.c.device_id == device_id,
+                db.access.c.project_id == project_id).values(
+                    consumer_id=consumer_id))
+
+        # 201 = allocazione creata
+        return flask.jsonify({"device_id": device_id,
+                              "project_id": project_id}), 201
+
     # l'app e' pronta: la restituisce a wsgi.py, che l'ha chiesta
     return app

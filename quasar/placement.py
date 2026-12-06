@@ -1,8 +1,10 @@
 """
-Chiamate di Quasar a Placement: crea e cancella i dispositivi.
+Chiamate di Quasar a Placement: crea e cancella i dispositivi, li fa usare ai progetti.
 
 Gli indirizzi (/resource_providers) sono quelli dell'API di Placement
 """
+
+import uuid
 
 # errori di keystoneauth1, la libreria con cui parliamo con Placement
 from keystoneauth1 import exceptions as ks_exc
@@ -15,6 +17,9 @@ MICROVERSION = "latest"
 # la resource class dei dispositivi: indica il tipo di risorsa, es. MEMORY_MB per la ram
 # (la quantita', es. 4096, sta nell'inventario). qui e' un posto per un progetto sul dispositivo
 SLOT = "CUSTOM_SENSOR_SLOT"
+
+# tipo dei nostri consumer
+CONSUMER_TYPE = "QUASAR"
 
 
 class Placement:
@@ -96,3 +101,24 @@ class Placement:
         # e' in uso da qualche progetto Placement risponde 409 (ks_exc.Conflict)
         # e non lo cancella
         self.adapter.delete("/resource_providers/" + device_id)
+
+    def allocate(self, device_id: str, project_id: str, user_id: str) -> str:
+        """Occupa un posto CUSTOM_SENSOR_SLOT del dispositivo; restituisce l'uuid del consumer.
+
+        device_id: id del dispositivo, cioe' l'uuid del suo provider
+        project_id e user_id: progetto e utente del token di chi usa il dispositivo
+        """
+        # il consumer e' chi usa le risorse: qui il progetto che usa il dispositivo.
+        consumer_id = str(uuid.uuid4())
+        # PUT /allocations/<consumer>: "questo consumer usa 1 SLOT di questo provider".
+        # se i posti occupati superano la capacity Placement risponde 409
+        # e non scrive niente
+        self.adapter.put("/allocations/" + consumer_id, json={
+            "allocations": {device_id: {"resources": {SLOT: 1}}},
+            "project_id": project_id,
+            "user_id": user_id,
+            # None = consumer nuovo
+            "consumer_generation": None,
+            "consumer_type": CONSUMER_TYPE,
+        })
+        return consumer_id
