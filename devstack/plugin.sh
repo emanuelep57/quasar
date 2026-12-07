@@ -27,6 +27,8 @@ function configure_quasar {
     # scrive la sezione [ca] in quasar.conf: ca_dir = cartella della CA.
     # la usa wsgi.py per leggere certificato e chiave della CA
     iniset $QUASAR_CONF ca ca_dir $QUASAR_CA_DIR
+    # crl_file = la CRL, che quasar-api riscrive quando revoca un certificato
+    iniset $QUASAR_CONF ca crl_file $QUASAR_CRL_FILE
     # scrive la sezione [broker]: utente admin della dynamic security e sua password
     # la usa quasar-api per collegarsi al broker sulla porta 1883 e dare e
     # togliere i permessi
@@ -82,6 +84,23 @@ function create_quasar_ca {
         openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
             -subj "/CN=Quasar CA" -days 3650 \
             -keyout $QUASAR_CA_DIR/ca.key -out $QUASAR_CA_DIR/ca.crt
+    fi
+}
+
+# post-config: crea la CRL vuota.
+# CRL = lista dei certificati revocati: numeri di serie dei certificati non
+# piu' validi, firmata dalla CA. Parte vuota e quasar-api ci aggiunge 
+# il certificato di un dispositivo quando lo cancella.
+# i certificati revocati devono restare revocati
+# anche dopo un nuovo stack.sh, perche' la CA che li ha firmati resta
+function create_quasar_crl {
+    if [ ! -r $QUASAR_CRL_FILE ]; then
+        # crea il file vuoto (copia da /dev/null nella dest, ovvero lo crea)
+        # -m 644: lettura e scrittura per il proprietario
+        # solo lettura per gli altri
+        sudo install -m 644 -o $STACK_USER -g $STACK_USER /dev/null $QUASAR_CRL_FILE
+        # ca.py scrive la CRL vuota firmata dalla CA
+        $(get_python_exec_prefix)/python -m quasar.ca $QUASAR_CA_DIR $QUASAR_CRL_FILE
     fi
 }
 
@@ -177,6 +196,7 @@ if is_service_enabled quasar-api; then
     elif [[ "$1" == "stack" && "$2" == "post-config" ]]; then
         echo_summary "Quasar: post-config"
         create_quasar_ca
+        create_quasar_crl
         create_quasar_broker_cert
         configure_quasar_broker
         configure_quasar

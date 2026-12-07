@@ -76,3 +76,23 @@ class SignCsrTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ca.sign_csr(make_csr("esp32-aula3"), "pippo",
                         self.ca_cert_pem, self.ca_key_pem)
+
+
+class RevokeTest(unittest.TestCase):
+    """revoke aggiunge un certificato alla CRL senza perdere quelli gia' revocati."""
+
+    def test_revoca_due_certificati(self):
+        """Due revoche di fila: nella CRL ci sono tutti e due i seriali, firmata dalla CA."""
+        ca_cert_pem, ca_key_pem = make_ca()
+        # CRL vuota, come quella che crea il plugin
+        crl_pem = ca.make_crl([], ca_cert_pem, ca_key_pem)
+        # due revoche: ogni volta si parte dalla CRL appena scritta
+        crl_pem = ca.revoke(crl_pem, 1001, ca_cert_pem, ca_key_pem)
+        crl_pem = ca.revoke(crl_pem, 1002, ca_cert_pem, ca_key_pem)
+
+        crl = x509.load_pem_x509_crl(crl_pem)
+        # i seriali dei certificati revocati, in qualsiasi ordine
+        self.assertCountEqual([1001, 1002], [r.serial_number for r in crl])
+        # la CRL e' firmata dalla CA di prova: mosquitto la accetta solo cosi'
+        ca_cert = x509.load_pem_x509_certificate(ca_cert_pem)
+        self.assertTrue(crl.is_signature_valid(ca_cert.public_key()))
