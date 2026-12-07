@@ -22,6 +22,8 @@ from quasar.tests.test_ca import make_ca, make_csr
 DEVICE_ID = "11111111-2222-3333-4444-555555555555"
 # password MQTT che il broker finto da' al proprietario di ogni dispositivo
 OWNER_PASSWORD = "password-del-proprietario"
+# password MQTT che il broker finto da' a ogni progetto che alloca
+READER_PASSWORD = "password-del-progetto"
 # uuid del consumer che il Placement finto da' a ogni allocazione
 CONSUMER_ID = "66666666-7777-8888-9999-000000000000"
 
@@ -98,7 +100,11 @@ class FakeBroker:
         self.created = []
         # un elemento per ogni delete_device ricevuta
         self.deleted = []
-        # se True, create_device da' errore come il broker vero
+        # un elemento per ogni add_reader ricevuta
+        self.readers = []
+        # un elemento per ogni remove_reader ricevuta
+        self.removed = []
+        # se True, il broker da' errore come quello vero
         self.fail = False
 
     def create_device(self, name, device_id):
@@ -112,6 +118,19 @@ class FakeBroker:
     def delete_device(self, name, device_id):
         """Come quello vero: toglie utenti e ruoli del dispositivo."""
         self.deleted.append((name, device_id))
+
+    def add_reader(self, name, consumer_id):
+        """Come quello vero: utente che legge il dispositivo, restituisce la password."""
+        if self.fail:
+            raise BrokerError("broker non disponibile")
+        self.readers.append((name, consumer_id))
+        return READER_PASSWORD
+
+    def remove_reader(self, consumer_id):
+        """Come quello vero: cancella l'utente che leggeva."""
+        if self.fail:
+            raise BrokerError("broker non disponibile")
+        self.removed.append(consumer_id)
 
 
 def device_body(name="esp32-aula3", cn="esp32-aula3"):
@@ -529,6 +548,8 @@ class AccessManageTest(ApiTest):
                                   headers=MEMBER)
         self.assertEqual(204, resp.status_code)
         self.assertEqual([CONSUMER_ID], self.placement.released)
+        # nel broker l'utente che leggeva e' stato cancellato
+        self.assertEqual([CONSUMER_ID], self.broker.removed)
         self.assertEqual([], self.access_rows())
 
     def test_toglie_accesso_placement_fallisce_502(self):
@@ -572,6 +593,12 @@ class AllocationTest(ApiTest):
         # l'uuid del consumer e' salvato nella riga: ora il dispositivo e' in uso
         self.assertEqual([("id-demo", "altro-progetto", True, CONSUMER_ID)],
                          self.access_rows())
+        # nel broker c'e' l'utente che legge esp32-aula3, con nome = consumer
+        self.assertEqual([("esp32-aula3", CONSUMER_ID)], self.broker.readers)
+        # il progetto riceve utente e password MQTT per leggere
+        data = resp.get_json()
+        self.assertEqual(CONSUMER_ID, data["mqtt_username"])
+        self.assertEqual(READER_PASSWORD, data["mqtt_password"])
 
     def test_accesso_in_attesa_403(self):
         """Richiesta non ancora approvata: 403 e Placement non viene chiamato."""
@@ -610,6 +637,18 @@ class AllocationTest(ApiTest):
         self.assertEqual([("id-demo", "altro-progetto", True, None)],
                          self.access_rows())
 
+    def test_broker_fallisce_502(self):
+        """Il broker da' errore: 502, posto liberato in Placement, riga senza consumer."""
+        self.add_access("id-demo", "altro-progetto", approved=True)
+        self.broker.fail = True
+        resp = self.client.post("/v1/devices/id-demo/allocation",
+                                headers=ALTRO_MEMBER)
+        self.assertEqual(502, resp.status_code)
+        # il posto appena occupato in Placement viene liberato
+        self.assertEqual([CONSUMER_ID], self.placement.released)
+        self.assertEqual([("id-demo", "altro-progetto", True, None)],
+                         self.access_rows())
+
     def test_placement_fallisce_502(self):
         """Placement da' errore: 502 e la riga resta senza consumer."""
         self.add_access("id-demo", "altro-progetto", approved=True)
@@ -639,6 +678,8 @@ class ReleaseTest(ApiTest):
         self.assertEqual(204, resp.status_code)
         # Placement ha ricevuto il consumer da cancellare
         self.assertEqual([CONSUMER_ID], self.placement.released)
+        # nel broker l'utente che leggeva e' stato cancellato
+        self.assertEqual([CONSUMER_ID], self.broker.removed)
         # l'accesso resta, ma il dispositivo non e' piu' in uso
         self.assertEqual([("id-demo", "altro-progetto", True, None)],
                          self.access_rows())
@@ -659,6 +700,19 @@ class ReleaseTest(ApiTest):
         resp = self.client.delete("/v1/devices/id-demo/allocation",
                                   headers=ALTRO_MEMBER)
         self.assertEqual(502, resp.status_code)
+        self.assertEqual([("id-demo", "altro-progetto", True, CONSUMER_ID)],
+                         self.access_rows())
+
+    def test_broker_fallisce_502(self):
+        """Il broker da' errore nel rilascio: 502 e non cambia niente, si puo' riprovare."""
+        self.add_access("id-demo", "altro-progetto", approved=True,
+                        consumer_id=CONSUMER_ID)
+        self.broker.fail = True
+        resp = self.client.delete("/v1/devices/id-demo/allocation",
+                                  headers=ALTRO_MEMBER)
+        self.assertEqual(502, resp.status_code)
+        # Placement non viene toccato: il posto resta occupato
+        self.assertEqual([], self.placement.released)
         self.assertEqual([("id-demo", "altro-progetto", True, CONSUMER_ID)],
                          self.access_rows())
 

@@ -353,9 +353,15 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         if access is None:
             return flask.jsonify({"error": "access request not found"}), 404
 
-        # il progetto sta usando il dispositivo: prima si libera il posto in
-        # Placement, se no resterebbe occupato senza piu' nessuno che lo rilascia
+        # il progetto sta usando il dispositivo: prima gli si toglie la lettura
+        # nel broker, poi si libera il posto in Placement (se no resterebbe
+        # occupato senza piu' nessuno che lo rilascia)
         if access.consumer_id is not None:
+            try:
+                broker.remove_reader(access.consumer_id)
+            except BrokerError:
+                # niente e' cambiato: la riga resta con il consumer, si puo' riprovare
+                return flask.jsonify({"error": "broker error"}), 502
             try:
                 placement.release(access.consumer_id)
             except ks_exc.ClientException:
@@ -417,6 +423,16 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         except ks_exc.ClientException:
             return flask.jsonify({"error": "placement error"}), 502
 
+        # crea nel broker l'utente con cui il progetto legge il dispositivo:
+        # nome = consumer_id, restituisce la password
+        try:
+            mqtt_password = broker.add_reader(device.name, consumer_id)
+        except BrokerError:
+            # senza utente nel broker il progetto non potrebbe leggere:
+            # si libera il posto appena occupato in Placement
+            placement.release(consumer_id)
+            return flask.jsonify({"error": "broker error"}), 502
+
         # salva il consumer: da qui il dispositivo risulta in uso dal progetto
         with engine.begin() as conn:
             conn.execute(db.access.update().where(
@@ -424,9 +440,12 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
                 db.access.c.project_id == project_id).values(
                     consumer_id=consumer_id))
 
-        # 201 = allocazione creata
+        # 201 = allocazione creata. il progetto riceve utente e password MQTT
+        # per leggere i dati sulla porta 8884: la password si vede solo qui
         return flask.jsonify({"device_id": device_id,
-                              "project_id": project_id}), 201
+                              "project_id": project_id,
+                              "mqtt_username": consumer_id,
+                              "mqtt_password": mqtt_password}), 201
 
     @app.route("/v1/devices/<device_id>/allocation", methods=["DELETE"])
     def delete_allocation(device_id: str):
@@ -456,6 +475,14 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         # 404 = non c'e' un'allocazione da rilasciare
         if access is None:
             return flask.jsonify({"error": "allocation not found"}), 404
+
+        # prima si toglie la lettura nel broker: se non risponde, 502 e non
+        # cambia niente. al contrario, con il broker giu' il progetto
+        # continuerebbe a leggere senza allocazione
+        try:
+            broker.remove_reader(access.consumer_id)
+        except BrokerError:
+            return flask.jsonify({"error": "broker error"}), 502
 
         try:
             placement.release(access.consumer_id)

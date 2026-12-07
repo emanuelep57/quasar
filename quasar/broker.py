@@ -107,6 +107,52 @@ class Broker:
         self._delete("deleteRole", name + "-publish")
         self._delete("deleteRole", name + "-read")
 
+    def add_reader(self, name: str, consumer_id: str) -> str:
+        """Crea l'utente con cui un progetto legge il dispositivo; restituisce la password.
+
+        si chiama quando il progetto alloca: un utente per ogni allocazione.
+        name: nome del dispositivo, es. esp32-aula3
+        consumer_id: uuid del consumer dell'allocazione in Placement, nome dell'utente
+        """
+        # password casuale del progetto, come quella del proprietario
+        password = secrets.token_urlsafe(32)
+        # crea l'utente del progetto: nome = consumer_id, con la password
+        self._ctrl("createClient", consumer_id, "-p", password)
+        try:
+            # da' all'utente il ruolo "esp32-aula3-read", creato alla registrazione:
+            # ora il progetto puo' leggere i dati del dispositivo
+            self._ctrl("addClientRole", consumer_id, name + "-read")
+        except BrokerError:
+            # in caso di errore lo cancella e ripassa l'errore
+            self._delete("deleteClient", consumer_id)
+            raise
+        # api.py la mette nella risposta dell'allocazione, Quasar non la salva
+        return password
+
+    def remove_reader(self, consumer_id: str):
+        """Cancella l'utente con cui un progetto leggeva: si chiama al rilascio.
+
+        se il progetto e' collegato il broker lo scollega subito.
+        consumer_id: uuid del consumer, nome dell'utente
+
+        non usa _delete, che ignora ogni errore:
+        se il broker fosse giù, si ignora l'errore e si crederebbe tolta la lettura,
+        api.py libererebbe il posto in Placement e il progetto continuerebbe a
+        leggere senza allocazione. Qui invece l'errore viene trasmesso ad api.py, che
+        risponde 502 senza toccare Placement.
+        """
+        try:
+            # cancella l'utente del progetto
+            self._ctrl("deleteClient", consumer_id)
+        except BrokerError as e:
+            if "Client not found" in str(e):
+                # caso 1: l'utente era gia' stato cancellato da un rilascio
+                # precedente, niente da fare.
+                return
+            # caso 2: qualsiasi altro errore
+            # raise manda questo stesso errore ad api.py, che risponde 502
+            raise
+
     def _delete(self, *args: str):
         """Come _ctrl, ma se il comando fallisce va avanti invece di fermarsi.
 
