@@ -39,6 +39,22 @@ DEVICE_SCHEMA = {
 }
 
 
+def status(access_row) -> str:
+    """Stato di un progetto su un dispositivo, dalla sua riga di access.
+
+    none = nessuna richiesta, requested = in attesa del proprietario,
+    approved = puo' allocare, in_use = ha un'allocazione in Placement
+    """
+    if access_row is None:
+        return "none"
+    # consumer_id prima di approved: chi alloca e' sempre anche approvato
+    if access_row.consumer_id:
+        return "in_use"
+    if access_row.approved:
+        return "approved"
+    return "requested"
+
+
 def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
                enforcer: policy.Enforcer,
                ca_cert_pem: bytes, ca_key_pem: bytes) -> flask.Flask:
@@ -182,19 +198,32 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         """Elenco di tutti i dispositivi, con il progetto proprietario.
 
         tutti i progetti li vedono tutti: per usarne uno si chiede l'accesso
-        al proprietario
+        al proprietario.
         """
+        project_id = caller()["project_id"]
         # serve il ruolo reader nel proprio progetto
-        authorize("quasar:devices:list", caller()["project_id"])
+        authorize("quasar:devices:list", project_id)
 
-        # SELECT * FROM devices: all() da' tutte le righe trovate
         with engine.connect() as conn:
+            # seleziona tutti i dispositivi
             rows = conn.execute(sa.select(db.devices)).all()
+            # seleziona le richieste fatte dal progetto che chiama per i diversi dispositivi
+            # questa logica serve per mostrare le possibili azioni nella dashboard horizon
+            requests = conn.execute(sa.select(db.access).where(
+                db.access.c.project_id == project_id)).all()
 
-        #restituisce una lista di dizionari, uno per ogni riga trovata. 
-        # jsonify trasforma in JSON.
+        # dizionario id del dispositivo -> richiesta del progetto,
+        requests_by_device = {}
+        for req in requests:
+            requests_by_device[req.device_id] = req
+
+        # restituisce una lista di dizionari, uno per ogni riga.
         return flask.jsonify({"devices": [
-            {"id": row.id, "name": row.name, "project_id": row.project_id}
+            {"id": row.id, "name": row.name, "project_id": row.project_id,
+             # requests_by_device.get da' la richiesta del progetto su questo dispositivo,
+             # o None se non c'e'. status la trasforma in none, requested,
+             # approved o in_use
+             "status": status(requests_by_device.get(row.id))}
             for row in rows
         ]})
 

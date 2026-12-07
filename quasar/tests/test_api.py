@@ -358,12 +358,13 @@ class GetDevicesTest(ApiTest):
         resp = self.client.get("/v1/devices", headers=READER)
         self.assertEqual(200, resp.status_code)
 
-        # deve vedere anche il dispositivo di altro-progetto
+        # deve vedere anche il dispositivo di altro-progetto. nessuna
+        # richiesta di accesso, quindi lo stato e' none per tutti e due
         dispositivi_attesi = [
             {"id": "id-demo", "name": "esp32-aula3",
-             "project_id": "progetto-demo"},
+             "project_id": "progetto-demo", "status": "none"},
             {"id": "id-altro", "name": "esp32-aula5",
-             "project_id": "altro-progetto"},
+             "project_id": "altro-progetto", "status": "none"},
         ]
         # get_json() trasforma il corpo JSON della risposta in un dizionario
         dispositivi_ricevuti = resp.get_json()["devices"]
@@ -371,6 +372,33 @@ class GetDevicesTest(ApiTest):
         # assertCountEqual: stessi elementi, in qualsiasi ordine
         # (il database non garantisce l'ordine delle righe)
         self.assertCountEqual(dispositivi_attesi, dispositivi_ricevuti)
+
+    def test_stato_del_progetto_che_chiama(self):
+        """Ogni dispositivo ha lo stato del progetto che chiama, preso da access:
+        none, requested, approved o in_use.
+        """
+        # tre dispositivi di altro-progetto, uno per ogni stato di progetto-demo
+        self.add_device("id-richiesto", "esp32-aula6", "altro-progetto")
+        self.add_access("id-richiesto", "progetto-demo")
+        self.add_device("id-approvato", "esp32-aula7", "altro-progetto")
+        self.add_access("id-approvato", "progetto-demo", approved=True)
+        self.add_device("id-in-uso", "esp32-aula8", "altro-progetto")
+        self.add_access("id-in-uso", "progetto-demo", approved=True,
+                        consumer_id=CONSUMER_ID)
+        # esp32-aula5 lo usa un altro progetto: per progetto-demo resta none
+        self.add_access("id-altro", "terzo-progetto", approved=True,
+                        consumer_id=CONSUMER_ID)
+
+        resp = self.client.get("/v1/devices", headers=READER)
+        self.assertEqual(200, resp.status_code)
+
+        # nome -> stato, per confrontare solo lo stato
+        stati = {d["name"]: d["status"] for d in resp.get_json()["devices"]}
+        self.assertEqual({"esp32-aula3": "none",
+                          "esp32-aula5": "none",
+                          "esp32-aula6": "requested",
+                          "esp32-aula7": "approved",
+                          "esp32-aula8": "in_use"}, stati)
 
     def test_senza_ruoli_403(self):
         """Un token senza ruoli nel progetto non vede niente: 403."""
