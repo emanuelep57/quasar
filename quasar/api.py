@@ -2,6 +2,8 @@
 Quasar - API REST del servizio quasar-api
 """
 
+# x509: per leggere il seriale del certificato appena firmato
+from cryptography import x509
 import flask
 import jsonschema
 # errori di keystoneauth1, la libreria per interfacciarsi con Placement
@@ -129,6 +131,9 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         except ValueError as e:
             # sign_csr ha rifiutato la CSR (illeggibile o CN diverso dal nome del dispositivo):
             return flask.jsonify({"error": str(e)}), 400
+        # numero di serie del certificato, da salvare nel database:
+        # alla cancellazione serve per revocare proprio questo certificato
+        serial = x509.load_pem_x509_certificate(cert_pem).serial_number
 
         # crea il dispositivo in Placement:
         # restituisce l'uuid del provider, che usiamo anche come id del dispositivo
@@ -152,10 +157,11 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
             return flask.jsonify({"error": "broker error"}), 502
 
         # Inserisce la riga nel database di Quasar, con l'id del provider,
-        # il nome del dispositivo e il progetto proprietario.
+        # il nome del dispositivo e il progetto proprietario e il seriale del certificato.
         with engine.begin() as conn:
             conn.execute(db.devices.insert().values(
-                id=device_id, name=body["name"], project_id=project_id))
+                id=device_id, name=body["name"], project_id=project_id,
+                serial=str(serial)))
 
         # 201 = creato. il proprietario riceve il certificato del dispositivo
         # e quello della CA, da caricare sull'ESP32 insieme alla chiave privata.
@@ -227,6 +233,9 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         # toglie dal broker utenti e ruoli: il dispositivo non pubblica piu'
         # e il proprietario non legge piu'
         broker.delete_device(device.name, device_id)
+        # revoca il certificato: se un giorno si registra di nuovo un dispositivo
+        # con lo stesso nome, il vecchio certificato non entra piu' nel broker.
+        broker.revoke_certificate(int(device.serial))
         # 204 = Done, risposta senza corpo
         return "", 204
 

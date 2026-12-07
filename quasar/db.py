@@ -22,6 +22,13 @@ devices = sa.Table(
     sa.Column("name", sa.String(200), nullable=False, unique=True),
     # progetto proprietario, preso da X-Project-Id (keystonemiddleware)
     sa.Column("project_id", sa.String(255), nullable=False),
+    # numero di serie del certificato dato al dispositivo: alla cancellazione
+    # finisce nella CRL.
+    # testo e non intero: e' un numero casuale fino a 48 cifre, scelto da
+    # cryptography perche' due certificati non lo abbiano mai uguale. un intero
+    # di MySQL (BIGINT) arriva a 20 cifre e non ci sta; come testo occupa un
+    # carattere per cifra e 64 bastano. alla revoca si riconverte con int()
+    sa.Column("serial", sa.String(64), nullable=False),
 )
 
 # richieste di accesso ai dispositivi, una riga per dispositivo e progetto

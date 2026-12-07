@@ -5,6 +5,8 @@ Chiamate di Quasar al broker MQTT: utenti e permessi della dynamic security.
 import secrets
 import subprocess
 
+from quasar import ca
+
 
 class BrokerError(Exception):
     """
@@ -16,10 +18,18 @@ class BrokerError(Exception):
 class Broker:
     """Broker usato da quasar-api"""
 
-    def __init__(self, username: str, password: str):
+    def __init__(self, username: str, password: str, crl_file: str,
+                 ca_cert_pem: bytes, ca_key_pem: bytes):
         # utente admin della dynamic security e sua password, da [broker] in quasar.conf
         self.username = username
         self.password = password
+        # crl_file: il percorso della CRL, non viene passato il
+        #contenuto perché la CRL cambia a ogni revoca, quindi va riletta e riscritta
+        # ogni volta.
+        self.crl_file = crl_file
+        # certificato e chiave della CA, per firmare la CRL
+        self.ca_cert_pem = ca_cert_pem
+        self.ca_key_pem = ca_key_pem
 
     def _ctrl(self, *args: str):
         """Manda un comando alla dynamic security con mosquitto_ctrl.
@@ -165,3 +175,22 @@ class Broker:
         except BrokerError:
             # pass = ignora l'errore
             pass
+
+    def revoke_certificate(self, serial: int):
+        """Mette un certificato nella CRL e fa rileggere la CRL a mosquitto.
+
+        da quel momento mosquitto rifiuta quel certificato nell'handshake TLS.
+        serial: numero di serie del certificato da revocare
+        """
+        # legge la CRL attuale
+        with open(self.crl_file, "rb") as f:
+            crl_pem = f.read()
+        # la CRL con il seriale in piu', firmata di nuovo dalla CA
+        crl_pem = ca.revoke(crl_pem, serial, self.ca_cert_pem, self.ca_key_pem)
+        # la riscrive al posto di quella vecchia
+        with open(self.crl_file, "wb") as f:
+            f.write(crl_pem)
+        # reload: mosquitto rilegge configurazione e CRL senza riavviarsi, chi e'
+        # collegato resta collegato. sudo perche' mosquitto e' un servizio di root
+        # check=True: se il comando fallisce da' errore
+        subprocess.run(["sudo", "systemctl", "reload", "mosquitto"], check=True)

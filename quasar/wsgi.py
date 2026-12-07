@@ -32,7 +32,8 @@ conf = cfg.ConfigOpts()
 # dice a conf quali opzioni cercare nel file: connection in [database] e
 # ca_dir in [ca]. StrOpt = opzione di testo, group = la sezione.
 conf.register_opts([cfg.StrOpt("connection")], group="database")
-conf.register_opts([cfg.StrOpt("ca_dir")], group="ca")
+# crl_file in [ca]: la CRL, che quasar-api riscrive quando revoca un certificato
+conf.register_opts([cfg.StrOpt("ca_dir"), cfg.StrOpt("crl_file")], group="ca")
 # utente admin della dynamic security e sua password, in [broker]
 conf.register_opts([cfg.StrOpt("username"), cfg.StrOpt("password")],
                    group="broker")
@@ -73,7 +74,8 @@ enforcer = policy.create_enforcer(conf)
 
 # l'app Flask con i pezzi necessari: database, Placement, broker, permessi e CA
 app = api.create_app(engine, placement.Placement(placement_adapter),
-                     broker.Broker(conf.broker.username, conf.broker.password),
+                     broker.Broker(conf.broker.username, conf.broker.password,
+                                   conf.ca.crl_file, ca_cert_pem, ca_key_pem),
                      enforcer, ca_cert_pem, ca_key_pem)
 
 # mette keystonemiddleware davanti all'app Flask: a ogni richiesta chiede a Keystone

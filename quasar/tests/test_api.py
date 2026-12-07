@@ -104,6 +104,8 @@ class FakeBroker:
         self.readers = []
         # un elemento per ogni remove_reader ricevuta
         self.removed = []
+        # un elemento per ogni revoke_certificate ricevuta: il seriale
+        self.revoked = []
         # se True, il broker da' errore come quello vero
         self.fail = False
 
@@ -131,6 +133,10 @@ class FakeBroker:
         if self.fail:
             raise BrokerError("broker non disponibile")
         self.removed.append(consumer_id)
+
+    def revoke_certificate(self, serial):
+        """Come quello vero: mette il seriale nella CRL."""
+        self.revoked.append(serial)
 
 
 def device_body(name="esp32-aula3", cn="esp32-aula3"):
@@ -175,11 +181,11 @@ class ApiTest(unittest.TestCase):
         # senza rete, Apache, uWSGI e keystonemiddleware
         self.client = app.test_client()
 
-    def add_device(self, device_id, name, project_id):
+    def add_device(self, device_id, name, project_id, serial="1234"):
         """Mette un dispositivo direttamente nel database, senza passare dall'API."""
         with self.engine.begin() as conn:
             conn.execute(db.devices.insert().values(
-                id=device_id, name=name, project_id=project_id))
+                id=device_id, name=name, project_id=project_id, serial=serial))
 
     def device_rows(self):
         """Tutte le righe della tabella devices (SELECT * FROM devices)."""
@@ -218,21 +224,23 @@ class PostDevicesTest(ApiTest):
         self.assertEqual([("esp32-aula3", "dht11", "aula3", 2)],
                          self.placement.created)
 
-        # 2. database: legge tutte le righe della tabella devices
-        # (sa.select(db.devices) = SELECT * FROM devices).
-        # deve esserci una sola riga: uuid dato dal Placement finto, nome,
-        # e il progetto preso da X-Project-Id
-        with self.engine.connect() as conn:
-            rows = conn.execute(sa.select(db.devices)).all()
-        self.assertEqual([(DEVICE_ID, "esp32-aula3", "progetto-demo")], rows)
-
-        # 3. risposta: get_json() trasforma il corpo JSON in un dizionario
+        # 2. risposta: get_json() trasforma il corpo JSON in un dizionario
         data = resp.get_json()
         # l'id del dispositivo e' l'uuid del provider in Placement
         self.assertEqual(DEVICE_ID, data["id"])
         # il certificato del dispositivo arriva come testo PEM: .encode() lo
         # riporta in byte e load_pem_x509_certificate lo legge
         cert = x509.load_pem_x509_certificate(data["certificate"].encode())
+
+        # 3. database: legge tutte le righe della tabella devices
+        # (sa.select(db.devices) = SELECT * FROM devices).
+        # deve esserci una sola riga: uuid dato dal Placement finto, nome,
+        # progetto preso da X-Project-Id e seriale del certificato appena dato
+        # (servira' per revocarlo alla cancellazione)
+        with self.engine.connect() as conn:
+            rows = conn.execute(sa.select(db.devices)).all()
+        self.assertEqual([(DEVICE_ID, "esp32-aula3", "progetto-demo",
+                           str(cert.serial_number))], rows)
         # controlla che sia firmato dalla CA di prova: se no da' errore
         cert.verify_directly_issued_by(
             x509.load_pem_x509_certificate(self.ca_cert_pem))
@@ -391,6 +399,9 @@ class DeleteDevicesTest(ApiTest):
         self.assertEqual([], self.device_rows())
         # dal broker spariscono utenti e ruoli del dispositivo
         self.assertEqual([("esp32-aula3", "id-demo")], self.broker.deleted)
+        # il certificato del dispositivo e' revocato: il seriale messo da add_device,
+        # come numero (nel database e' testo)
+        self.assertEqual([1234], self.broker.revoked)
 
     def test_admin_di_altro_progetto_403(self):
         """L'admin del cloud non cancella i dispositivi degli altri progetti: 403."""
@@ -420,6 +431,8 @@ class DeleteDevicesTest(ApiTest):
         self.assertEqual(1, len(self.device_rows()))
         # nel broker non si tocca niente: chi lo usa continua a leggere
         self.assertEqual([], self.broker.deleted)
+        # il certificato non e' revocato: il dispositivo continua a pubblicare
+        self.assertEqual([], self.broker.revoked)
 
     def test_cancella_anche_gli_accessi(self):
         """Con il dispositivo spariscono anche le sue richieste di accesso."""
