@@ -12,6 +12,7 @@ import sqlalchemy as sa
 
 from quasar import ca
 from quasar import db
+from quasar.broker import Broker, BrokerError
 from quasar.placement import Placement
 
 # come deve essere fatto il JSON di POST /v1/devices.
@@ -36,12 +37,14 @@ DEVICE_SCHEMA = {
 }
 
 
-def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforcer,
+def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
+               enforcer: policy.Enforcer,
                ca_cert_pem: bytes, ca_key_pem: bytes) -> flask.Flask:
     """Costruisce e restituisce l'applicazione Flask.
 
     engine: il database
     placement: l'oggetto che crea e cancella i dispositivi in Placement
+    broker: l'oggetto che da' e toglie i permessi sui topic nel broker MQTT
     enforcer: controlla i permessi con le regole di policy.py
     ca_cert_pem e ca_key_pem: certificato e chiave della CA, in PEM
     """
@@ -136,7 +139,18 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
             # Placement ha risposto con un errore o non si raggiunge: quindi
             # restituiamo 502 (bad gateway) e un messaggio di errore
             return flask.jsonify({"error": "placement error"}), 502
-        
+
+        # crea nel broker l'utente del dispositivo, che puo' pubblicare sul suo
+        # topic, e l'utente del proprietario, che puo' leggerlo: restituisce
+        # la password del proprietario
+        try:
+            mqtt_password = broker.create_device(body["name"], device_id)
+        except BrokerError:
+            # il broker non ha creato niente: si cancella anche il provider
+            # appena creato in Placement, cosi' non resta un dispositivo a meta'
+            placement.delete_device(device_id)
+            return flask.jsonify({"error": "broker error"}), 502
+
         # Inserisce la riga nel database di Quasar, con l'id del provider,
         # il nome del dispositivo e il progetto proprietario.
         with engine.begin() as conn:
@@ -145,12 +159,16 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
 
         # 201 = creato. il proprietario riceve il certificato del dispositivo
         # e quello della CA, da caricare sull'ESP32 insieme alla chiave privata.
-        # .decode(): i PEM sono byte, nel JSON vanno come testo
+        # .decode(): i PEM sono byte, nel JSON vanno come testo.
+        # riceve anche utente e password MQTT per leggere i dati sulla porta 8884:
+        # la password si vede solo qui, Quasar non la salva
         return flask.jsonify({
             "id": device_id,
             "name": body["name"],
             "certificate": cert_pem.decode(),
             "ca_certificate": ca_cert_pem.decode(),
+            "mqtt_username": device_id,
+            "mqtt_password": mqtt_password,
         }), 201
 
     @app.route("/v1/devices", methods=["GET"])
@@ -206,6 +224,9 @@ def create_app(engine: sa.Engine, placement: Placement, enforcer: policy.Enforce
         with engine.begin() as conn:
             conn.execute(db.access.delete().where(db.access.c.device_id == device_id))
             conn.execute(db.devices.delete().where(db.devices.c.id == device_id))
+        # toglie dal broker utenti e ruoli: il dispositivo non pubblica piu'
+        # e il proprietario non legge piu'
+        broker.delete_device(device.name, device_id)
         # 204 = Done, risposta senza corpo
         return "", 204
 

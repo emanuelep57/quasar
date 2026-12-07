@@ -20,6 +20,7 @@ from oslo_config import cfg
 import sqlalchemy as sa
 
 from quasar import api
+from quasar import broker
 from quasar import placement
 from quasar import policy
 
@@ -32,6 +33,9 @@ conf = cfg.ConfigOpts()
 # ca_dir in [ca]. StrOpt = opzione di testo, group = la sezione.
 conf.register_opts([cfg.StrOpt("connection")], group="database")
 conf.register_opts([cfg.StrOpt("ca_dir")], group="ca")
+# utente admin della dynamic security e sua password, in [broker]
+conf.register_opts([cfg.StrOpt("username"), cfg.StrOpt("password")],
+                   group="broker")
 
 # stessa cosa per [placement], ma la lista delle opzioni la conosce keystoneauth1:
 # - register_auth_conf_options aggiunge auth_type (come prendere il token)
@@ -67,9 +71,10 @@ placement_adapter = adapter.Adapter(session=session, service_type="placement",
 # permessi: le regole di policy.py
 enforcer = policy.create_enforcer(conf)
 
-# l'app Flask con i pezzi necessari: database, Placement, permessi e CA
-app = api.create_app(engine, placement.Placement(placement_adapter), enforcer,
-                     ca_cert_pem, ca_key_pem)
+# l'app Flask con i pezzi necessari: database, Placement, broker, permessi e CA
+app = api.create_app(engine, placement.Placement(placement_adapter),
+                     broker.Broker(conf.broker.username, conf.broker.password),
+                     enforcer, ca_cert_pem, ca_key_pem)
 
 # mette keystonemiddleware davanti all'app Flask: a ogni richiesta chiede a Keystone
 # se il token di chi chiama e' valido. se non lo e' risponde 401.
