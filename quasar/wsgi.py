@@ -49,8 +49,10 @@ ks_loading.register_session_conf_options(conf, "placement")
 # [] = nessuna opzione da riga di comando
 conf([], default_config_files=["/etc/quasar/quasar.conf"])
 
-# engine: l'oggetto di SQLAlchemy che si collega a MySQL con quell'indirizzo
-engine = sa.create_engine(conf.database.connection)
+# engine: l'oggetto di SQLAlchemy che si collega a MySQL con quell'indirizzo.
+# pool_pre_ping: prima di usare una connessione controlla che MySQL non l'abbia
+# chiusa (la chiude dopo 8 ore senza uso), se si' ne apre una nuova
+engine = sa.create_engine(conf.database.connection, pool_pre_ping=True)
 
 # legge /opt/stack/data/quasar/ca/ca.crt e ca.key
 # "rb" = in byte, come li vuole cryptography.
