@@ -2,3 +2,5 @@
 # metadati del pacchetto (li crea pip install -e) e bytecode di Python
 *.egg-info/
 __pycache__/
+# impostazioni personali di VS Code
+.vscode/
