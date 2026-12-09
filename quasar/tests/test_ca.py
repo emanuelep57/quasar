@@ -77,6 +77,16 @@ class SignCsrTest(unittest.TestCase):
             ca.sign_csr(make_csr("esp32-aula3"), "pippo",
                         self.ca_cert_pem, self.ca_key_pem)
 
+    def test_csr_con_firma_sbagliata_rifiutata(self):
+        """Firma della CSR non valida: chi la manda non prova di avere la chiave privata."""
+        der = x509.load_pem_x509_csr(make_csr("esp32-aula3")).public_bytes(
+            serialization.Encoding.DER)
+        # cambia l'ultimo byte, che fa parte della firma: CN e chiave pubblica restano uguali
+        bad = x509.load_der_x509_csr(der[:-1] + bytes([der[-1] ^ 1]))
+        with self.assertRaises(ValueError):
+            ca.sign_csr(bad.public_bytes(serialization.Encoding.PEM), "esp32-aula3",
+                        self.ca_cert_pem, self.ca_key_pem)
+
 
 class RevokeTest(unittest.TestCase):
     """revoke aggiunge un certificato alla CRL senza perdere quelli gia' revocati."""

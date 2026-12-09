@@ -25,10 +25,14 @@ def sign_csr(csr_pem: bytes, name: str, ca_cert_pem: bytes, ca_key_pem: bytes) -
     csr_pem: la CSR del dispositivo
     name: nome del dispositivo, deve essere uguale al CN della CSR
     ca_cert_pem e ca_key_pem: certificato e chiave della CA
-    ValueError se la CSR non si legge o se il suo CN non e' il nome del dispositivo.
+    ValueError se la CSR non si legge, ha la firma non valida o se il suo CN non e' il nome del dispositivo.
     """
     # carica la CSR
     csr = x509.load_pem_x509_csr(csr_pem)
+    # la CSR e' firmata con la chiave privata del dispositivo: se la firma e' valida,
+    # chi la manda possiede la chiave privata della chiave pubblica che c'e' dentro
+    if not csr.is_signature_valid:
+        raise ValueError("la firma della CSR non e' valida")
     # il CN e' il nome del dispositivo scritto nel certificato. mosquitto lo usa anche
     # come nome utente, quindi nessuno deve poter avere il CN di un altro
     cn = csr.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
