@@ -640,6 +640,8 @@ class AllocationTest(ApiTest):
         data = resp.get_json()
         self.assertEqual(CONSUMER_ID, data["mqtt_username"])
         self.assertEqual(READER_PASSWORD, data["mqtt_password"])
+        # e il certificato della CA, per verificare il broker sulla 8884
+        self.assertEqual(self.ca_cert_pem.decode(), data["ca_certificate"])
 
     def test_accesso_in_attesa_403(self):
         """Richiesta non ancora approvata: 403 e Placement non viene chiamato."""

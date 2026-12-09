@@ -479,11 +479,14 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
                     consumer_id=consumer_id))
 
         # 201 = allocazione creata. il progetto riceve utente e password MQTT
-        # per leggere i dati sulla porta 8884: la password si vede solo qui
+        # per leggere i dati sulla porta 8884: la password si vede solo qui.
+        # riceve anche il certificato della CA: anche la 8884 e' TLS e il
+        # client verifica il broker prima di mandargli la password
         return flask.jsonify({"device_id": device_id,
                               "project_id": project_id,
                               "mqtt_username": consumer_id,
-                              "mqtt_password": mqtt_password}), 201
+                              "mqtt_password": mqtt_password,
+                              "ca_certificate": ca_cert_pem.decode()}), 201
 
     @app.route("/v1/devices/<device_id>/allocation", methods=["DELETE"])
     def delete_allocation(device_id: str):
