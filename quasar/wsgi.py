@@ -23,6 +23,7 @@ from quasar import api
 from quasar import broker
 from quasar import placement
 from quasar import policy
+from quasar import tailscale
 
 
 # i valori vengono letti da quasar.conf e restano nella variabile conf in memoria, 
@@ -37,6 +38,9 @@ conf.register_opts([cfg.StrOpt("ca_dir"), cfg.StrOpt("crl_file")], group="ca")
 # utente admin della dynamic security e sua password, in [broker]
 conf.register_opts([cfg.StrOpt("username"), cfg.StrOpt("password")],
                    group="broker")
+# token dell'API di Tailscale e tag dei sensori, in [tailscale]
+conf.register_opts([cfg.StrOpt("api_key", secret=True), cfg.StrOpt("tag")],
+                   group="tailscale")
 
 # stessa cosa per [placement], ma la lista delle opzioni la conosce keystoneauth1:
 # - register_auth_conf_options aggiunge auth_type (come prendere il token)
@@ -74,10 +78,11 @@ placement_adapter = adapter.Adapter(session=session, service_type="placement",
 # permessi: le regole di policy.py
 enforcer = policy.create_enforcer(conf)
 
-# l'app Flask con i pezzi necessari: database, Placement, broker, permessi e CA
+# l'app Flask con i pezzi necessari: database, Placement, broker, Tailscale, permessi e CA
 app = api.create_app(engine, placement.Placement(placement_adapter),
                      broker.Broker(conf.broker.username, conf.broker.password,
                                    conf.ca.crl_file, ca_cert_pem, ca_key_pem),
+                     tailscale.Tailscale(conf.tailscale.api_key, conf.tailscale.tag),
                      enforcer, ca_cert_pem, ca_key_pem)
 
 # mette keystonemiddleware davanti all'app Flask: a ogni richiesta chiede a Keystone

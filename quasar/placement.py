@@ -33,13 +33,13 @@ class Placement:
         self.adapter.default_microversion = MICROVERSION
 
 
-    def create_device(self, name: str, sensor_type: str, location: str,
+    def create_device(self, name: str, sensor_types: list, location: str,
                       capacity: int) -> str:
         """
         Crea il provider del dispositivo con inventario e trait; restituisce l'uuid.
 
         name: nome del dispositivo, es. esp32-aula3
-        sensor_type: tipo di sensore, es. dht11
+        sensor_types: tipi dei sensori della scheda, es. ["dht11", "pir"]
         location: posizione, es. aula3
         capacity: quanti progetti possono usarlo insieme
         """
@@ -71,10 +71,11 @@ class Placement:
                 "inventories": {SLOT: {"total": capacity}},
             }).json()
 
-            # 4. trait: tipo e posizione come etichette, es. dht11 e aula3
-            # i trait vogliono solo maiuscole quindi uso .upper()
-            traits = ["CUSTOM_SENSOR_" + sensor_type.upper(),
-                      "CUSTOM_LOCATION_" + location.upper()]
+            # 4. salva i trait: tipi e posizione come etichette, es. dht11, pir e aula3.
+            # in modo che con la GET /resource_providers si trovano
+            # tutti i sensori installati sulla scheda. i trait vogliono solo maiuscole quindi uso .upper()
+            traits = ["CUSTOM_SENSOR_" + t.upper() for t in sensor_types]
+            traits.append("CUSTOM_LOCATION_" + location.upper())
             # crea i trait in Placement, se ci sono gia' non fa niente
             for trait in traits:
                 self.adapter.put("/traits/" + trait)
@@ -91,6 +92,18 @@ class Placement:
 
         # l'uuid del provider e' anche l'id del dispositivo in Quasar
         return provider["uuid"]
+
+    def get_types(self, device_id: str) -> list:
+        """Tipi dei sensori del dispositivo, letti dai suoi trait; es. ["dht11", "pir"].
+
+        device_id: id del dispositivo, cioe' l'uuid del suo provider
+        """
+        # la risposta e' es. {"traits": ["CUSTOM_SENSOR_DHT11", "CUSTOM_LOCATION_AULA3"], ...}
+        traits = self.adapter.get("/resource_providers/" + device_id +
+                                  "/traits").json()["traits"]
+        prefix = "CUSTOM_SENSOR_"
+        # tiene solo i trait dei sensori e toglie il prefisso: CUSTOM_SENSOR_PIR -> pir
+        return sorted(t[len(prefix):].lower() for t in traits if t.startswith(prefix))
 
     def delete_device(self, device_id: str):
         """Cancella il provider del dispositivo da Placement.

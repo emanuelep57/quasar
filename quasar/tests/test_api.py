@@ -16,6 +16,7 @@ from quasar import api
 from quasar.broker import BrokerError
 from quasar import db
 from quasar import policy
+from quasar.tailscale import TailscaleError
 from quasar.tests.test_ca import make_ca, make_csr
 
 # uuid che il Placement finto da' a ogni dispositivo creato
@@ -26,6 +27,8 @@ OWNER_PASSWORD = "password-del-proprietario"
 READER_PASSWORD = "password-del-progetto"
 # uuid del consumer che il Placement finto da' a ogni allocazione
 CONSUMER_ID = "66666666-7777-8888-9999-000000000000"
+# auth key che il Tailscale finto da' a ogni dispositivo registrato
+AUTH_KEY = "tskey-auth-di-prova"
 
 # header di chi chiama. nel servizio vero li prendiamo tramite keystonemiddleware dal token:
 # X-Project-Id = progetto del token, X-Roles = ruoli in quel progetto.
@@ -59,14 +62,22 @@ class FakePlacement:
         self.full = False
         # un elemento per ogni release ricevuta: l'uuid del consumer
         self.released = []
+        # tipi di sensore di ogni provider, come i trait CUSTOM_SENSOR_ di Placement
+        self.types = {}
 
-    def create_device(self, name, sensor_type, location, capacity):
+    def create_device(self, name, sensor_types, location, capacity):
         """Come quello vero: crea il dispositivo e restituisce l'uuid del provider."""
         if self.fail:
             # lo stesso errore di keystoneauth1 quando Placement da' errore
             raise ks_exc.ClientException("placement non disponibile")
-        self.created.append((name, sensor_type, location, capacity))
+        self.created.append((name, sensor_types, location, capacity))
         return DEVICE_ID
+
+    def get_types(self, device_id):
+        """Come quello vero: i tipi di sensore del dispositivo, dai suoi trait."""
+        if self.fail:
+            raise ks_exc.ClientException("placement non disponibile")
+        return self.types.get(device_id, [])
 
     def delete_device(self, device_id):
         """cancella il provider del dispositivo."""
@@ -139,13 +150,37 @@ class FakeBroker:
         self.revoked.append(serial)
 
 
+class FakeTailscale:
+    """Tailscale finto: si segna le chiamate, senza HTTP."""
+
+    def __init__(self):
+        # un elemento per ogni create_key ricevuta: il nome del dispositivo
+        self.keys = []
+        # un elemento per ogni delete_device ricevuta: il nome del dispositivo
+        self.deleted = []
+        # se True, create_key da' errore come l'API di Tailscale
+        self.fail = False
+
+    def create_key(self, name):
+        """Come quello vero: restituisce la auth key con cui la scheda entra nella tailnet."""
+        if self.fail:
+            raise TailscaleError("tailscale non disponibile")
+        self.keys.append(name)
+        return AUTH_KEY
+
+    def delete_device(self, name):
+        """Come quello vero: toglie il dispositivo dalla tailnet."""
+        self.deleted.append(name)
+
+
 def device_body(name="esp32-aula3", cn="esp32-aula3"):
     """Corpo di una registrazione completa; name e CN della CSR si possono cambiare."""
     return {
         "name": name,
         # make_csr da' byte, .decode() li trasforma in testo per il JSON
         "csr": make_csr(cn).decode(),
-        "type": "dht11",
+        # la scheda ha due sensori: ognuno diventa un trait e un topic
+        "types": ["dht11", "pir"],
         "location": "aula3",
         "capacity": 2,
     }
@@ -168,6 +203,7 @@ class ApiTest(unittest.TestCase):
         db.create_tables(self.engine)
         self.placement = FakePlacement()
         self.broker = FakeBroker()
+        self.tailscale = FakeTailscale()
         # permessi: le regole vere di policy.py. oslo.policy vuole una
         # configurazione gia' letta, qui vuota (nessun file)
         conf = cfg.ConfigOpts()
@@ -175,8 +211,8 @@ class ApiTest(unittest.TestCase):
         enforcer = policy.create_enforcer(conf)
         # la stessa app del servizio vero, ma con i pezzi di prova
         # (nel servizio vero glieli passa wsgi.py: MySQL, Placement e CA veri)
-        app = api.create_app(self.engine, self.placement, self.broker, enforcer,
-                             self.ca_cert_pem, ca_key_pem)
+        app = api.create_app(self.engine, self.placement, self.broker,
+                             self.tailscale, enforcer, self.ca_cert_pem, ca_key_pem)
         # client di prova di flask: manda le richieste direttamente all'app,
         # senza rete, Apache, uWSGI e keystonemiddleware
         self.client = app.test_client()
@@ -212,7 +248,7 @@ class PostDevicesTest(ApiTest):
     def test_registrazione_201(self):
         """Test che simula la registrazione di un dispositivo con successo: 201, certificato e CA."""
         # il progetto progetto-demo registra esp32-aula3 con un corpo completo
-        # (device_body: nome e CN uguali, tipo dht11, posizione aula3, capacita' 2).
+        # (device_body: nome e CN uguali, sensori dht11 e pir, posizione aula3, capacita' 2).
         # headers= aggiunge gli header alla richiesta: qui quelli di un member
         resp = self.client.post("/v1/devices", json=device_body(),
                                 headers=MEMBER)
@@ -221,7 +257,7 @@ class PostDevicesTest(ApiTest):
 
         # 1. Placement: il finto si e' segnato una sola chiamata a create_device,
         # con i dati presi dal corpo della richiesta
-        self.assertEqual([("esp32-aula3", "dht11", "aula3", 2)],
+        self.assertEqual([("esp32-aula3", ["dht11", "pir"], "aula3", 2)],
                          self.placement.created)
 
         # 2. risposta: get_json() trasforma il corpo JSON in un dizionario
@@ -253,6 +289,11 @@ class PostDevicesTest(ApiTest):
         self.assertEqual(DEVICE_ID, data["mqtt_username"])
         self.assertEqual(OWNER_PASSWORD, data["mqtt_password"])
 
+        # 5. Tailscale: una auth key per esp32-aula3, data al proprietario
+        # insieme ai certificati
+        self.assertEqual(["esp32-aula3"], self.tailscale.keys)
+        self.assertEqual(AUTH_KEY, data["tailscale_auth_key"])
+
     def test_csr_con_nome_diverso_400(self):
         """CSR con il CN di un altro dispositivo: 400 e nessun certificato."""
         # la CSR chiede esp32-aula3, il dispositivo viene registrato come pippo.
@@ -275,6 +316,14 @@ class PostDevicesTest(ApiTest):
         resp = self.client.post("/v1/devices", json=body, headers=MEMBER)
         self.assertEqual(400, resp.status_code)
         self.assertIn("capacity", resp.get_json()["error"])
+
+    def test_senza_sensori_400(self):
+        """Lista dei tipi vuota: una scheda senza sensori non si registra, 400."""
+        body = device_body()
+        body["types"] = []
+        resp = self.client.post("/v1/devices", json=body, headers=MEMBER)
+        self.assertEqual(400, resp.status_code)
+        self.assertEqual([], self.placement.created)
 
     def test_nome_gia_usato_409(self):
         """Secondo dispositivo con un nome gia' registrato: 409 e nessun certificato."""
@@ -328,6 +377,17 @@ class PostDevicesTest(ApiTest):
         self.assertEqual([DEVICE_ID], self.placement.deleted)
         self.assertEqual([], self.device_rows())
 
+    def test_tailscale_fallisce_502(self):
+        """Tailscale non da' la auth key: 502 e nessun dispositivo creato."""
+        self.tailscale.fail = True
+        resp = self.client.post("/v1/devices", json=device_body(),
+                                headers=MEMBER)
+        self.assertEqual(502, resp.status_code)
+        # la chiave si chiede prima di tutto il resto: niente da annullare
+        self.assertEqual([], self.placement.created)
+        self.assertEqual([], self.broker.created)
+        self.assertEqual([], self.device_rows())
+
     def test_senza_member_403(self):
         """Chi puo' solo leggere non registra: 403 e niente creato."""
         resp = self.client.post("/v1/devices", json=device_body(),
@@ -349,6 +409,8 @@ class GetDevicesTest(ApiTest):
         # senza passare dall'API
         self.add_device("id-demo", "esp32-aula3", "progetto-demo")
         self.add_device("id-altro", "esp32-aula5", "altro-progetto")
+        # i tipi stanno in Placement, come trait dei provider
+        self.placement.types = {"id-demo": ["dht11", "pir"], "id-altro": ["dht11"]}
 
     def test_elenco_di_tutti(self):
         """Ogni progetto vede tutti i dispositivi, con il progetto proprietario,
@@ -360,11 +422,14 @@ class GetDevicesTest(ApiTest):
 
         # deve vedere anche il dispositivo di altro-progetto. nessuna
         # richiesta di accesso, quindi lo stato e' none per tutti e due
+        # ogni dispositivo ha anche i tipi dei suoi sensori, letti da Placement
         dispositivi_attesi = [
             {"id": "id-demo", "name": "esp32-aula3",
-             "project_id": "progetto-demo", "status": "none"},
+             "project_id": "progetto-demo", "status": "none",
+             "types": ["dht11", "pir"]},
             {"id": "id-altro", "name": "esp32-aula5",
-             "project_id": "altro-progetto", "status": "none"},
+             "project_id": "altro-progetto", "status": "none",
+             "types": ["dht11"]},
         ]
         # get_json() trasforma il corpo JSON della risposta in un dizionario
         dispositivi_ricevuti = resp.get_json()["devices"]
@@ -372,6 +437,12 @@ class GetDevicesTest(ApiTest):
         # assertCountEqual: stessi elementi, in qualsiasi ordine
         # (il database non garantisce l'ordine delle righe)
         self.assertCountEqual(dispositivi_attesi, dispositivi_ricevuti)
+
+    def test_placement_fallisce_502(self):
+        """Placement non risponde: i tipi non si possono leggere, 502."""
+        self.placement.fail = True
+        resp = self.client.get("/v1/devices", headers=READER)
+        self.assertEqual(502, resp.status_code)
 
     def test_stato_del_progetto_che_chiama(self):
         """Ogni dispositivo ha lo stato del progetto che chiama, preso da access:
@@ -430,6 +501,8 @@ class DeleteDevicesTest(ApiTest):
         # il certificato del dispositivo e' revocato: il seriale messo da add_device,
         # come numero (nel database e' testo)
         self.assertEqual([1234], self.broker.revoked)
+        # la scheda esce dalla tailnet: non raggiunge piu' nemmeno il broker
+        self.assertEqual(["esp32-aula3"], self.tailscale.deleted)
 
     def test_admin_di_altro_progetto_403(self):
         """L'admin del cloud non cancella i dispositivi degli altri progetti: 403."""
@@ -461,6 +534,8 @@ class DeleteDevicesTest(ApiTest):
         self.assertEqual([], self.broker.deleted)
         # il certificato non e' revocato: il dispositivo continua a pubblicare
         self.assertEqual([], self.broker.revoked)
+        # e resta nella tailnet
+        self.assertEqual([], self.tailscale.deleted)
 
     def test_cancella_anche_gli_accessi(self):
         """Con il dispositivo spariscono anche le sue richieste di accesso."""

@@ -16,6 +16,7 @@ from quasar import ca
 from quasar import db
 from quasar.broker import Broker, BrokerError
 from quasar.placement import Placement
+from quasar.tailscale import Tailscale, TailscaleError
 
 # come deve essere fatto il JSON di POST /v1/devices.
 # additionalProperties    False = campi diversi da questi vengono rifiutati
@@ -26,15 +27,17 @@ DEVICE_SCHEMA = {
         "name": {"type": "string", "minLength": 1, "maxLength": 200},
         # la CSR in PEM, come testo
         "csr": {"type": "string"},
-        # tipo di sensore e posizione, es. "dht11" e "aula3"
-        # (il primo "type" e' il nome del campo, il secondo il tipo del valore)
+        # tipi dei sensori della scheda, es. ["dht11", "pir"]: almeno uno, senza doppioni.
         # solo lettere, cifre e _: diventano trait di Placement (CUSTOM_SENSOR_DHT11)
-        "type": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},
+        # e ognuno pubblica sul suo topic, es. quasar/esp32-aula3/pir
+        "types": {"type": "array", "minItems": 1, "uniqueItems": True,
+                  "items": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"}},
+        # posizione, es. "aula3": diventa il trait CUSTOM_LOCATION_AULA3
         "location": {"type": "string", "pattern": "^[A-Za-z0-9_]+$"},
         # quanti progetti possono usare il dispositivo insieme
         "capacity": {"type": "integer", "minimum": 1},
     },
-    "required": ["name", "csr", "type", "location", "capacity"],
+    "required": ["name", "csr", "types", "location", "capacity"],
     "additionalProperties": False,
 }
 
@@ -56,13 +59,14 @@ def status(access_row) -> str:
 
 
 def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
-               enforcer: policy.Enforcer,
+               tailscale: Tailscale, enforcer: policy.Enforcer,
                ca_cert_pem: bytes, ca_key_pem: bytes) -> flask.Flask:
     """Costruisce e restituisce l'applicazione Flask.
 
     engine: il database
     placement: l'oggetto che crea e cancella i dispositivi in Placement
     broker: l'oggetto che da' e toglie i permessi sui topic nel broker MQTT
+    tailscale: l'oggetto che fa entrare e uscire i dispositivi dalla tailnet
     enforcer: controlla i permessi con le regole di policy.py
     ca_cert_pem e ca_key_pem: certificato e chiave della CA, in PEM
     """
@@ -151,10 +155,18 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         # alla cancellazione serve per revocare proprio questo certificato
         serial = x509.load_pem_x509_certificate(cert_pem).serial_number
 
+        # auth key con cui la scheda entra nella tailnet e raggiunge il broker.
+        # si chiede per prima: se poi fallisce Placement o il broker, una chiave
+        # mai usata scade da sola e non c'e' niente da annullare
+        try:
+            auth_key = tailscale.create_key(body["name"])
+        except TailscaleError:
+            return flask.jsonify({"error": "tailscale error"}), 502
+
         # crea il dispositivo in Placement:
         # restituisce l'uuid del provider, che usiamo anche come id del dispositivo
         try:
-            device_id = placement.create_device(body["name"], body["type"],
+            device_id = placement.create_device(body["name"], body["types"],
                                                 body["location"], body["capacity"])
         except ks_exc.ClientException:
             # Placement ha risposto con un errore o non si raggiunge: quindi
@@ -191,6 +203,7 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
             "ca_certificate": ca_cert_pem.decode(),
             "mqtt_username": device_id,
             "mqtt_password": mqtt_password,
+            "tailscale_auth_key": auth_key,
         }), 201
 
     @app.route("/v1/devices", methods=["GET"])
@@ -217,13 +230,21 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         for req in requests:
             requests_by_device[req.device_id] = req
 
+        # i tipi dei sensori non stanno nel database di Quasar ma in Placement,
+        # come trait dei provider: si leggono da li', un dispositivo alla volta
+        try:
+            types = {row.id: placement.get_types(row.id) for row in rows}
+        except ks_exc.ClientException:
+            return flask.jsonify({"error": "placement error"}), 502
+
         # restituisce una lista di dizionari, uno per ogni riga.
         return flask.jsonify({"devices": [
             {"id": row.id, "name": row.name, "project_id": row.project_id,
              # requests_by_device.get da' la richiesta del progetto su questo dispositivo,
              # o None se non c'e'. status la trasforma in none, requested,
              # approved o in_use
-             "status": status(requests_by_device.get(row.id))}
+             "status": status(requests_by_device.get(row.id)),
+             "types": types[row.id]}
             for row in rows
         ]})
 
@@ -265,6 +286,8 @@ def create_app(engine: sa.Engine, placement: Placement, broker: Broker,
         # revoca il certificato: se un giorno si registra di nuovo un dispositivo
         # con lo stesso nome, il vecchio certificato non entra piu' nel broker.
         broker.revoke_certificate(int(device.serial))
+        # toglie la scheda dalla tailnet: non raggiunge piu' nemmeno il broker
+        tailscale.delete_device(device.name)
         # 204 = Done, risposta senza corpo
         return "", 204
 

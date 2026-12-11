@@ -33,3 +33,7 @@ QUASAR_CRL_FILE=/etc/mosquitto/certs/quasar-crl.pem
 QUASAR_BROKER_ADDRESSES=${QUASAR_BROKER_ADDRESSES:-}
 # utente admin della dynamic security di mosquitto, usato da quasar-api
 QUASAR_BROKER_ADMIN=quasar-admin
+# token dell'API di Tailscale, da mettere in local.conf
+QUASAR_TAILSCALE_API_KEY=${QUASAR_TAILSCALE_API_KEY:-}
+# tag dato ai dispositivi: le ACL della tailnet gli fanno raggiungere solo il broker
+QUASAR_TAILSCALE_TAG=${QUASAR_TAILSCALE_TAG:-tag:quasar-sensor}

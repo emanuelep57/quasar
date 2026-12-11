@@ -34,6 +34,10 @@ function configure_quasar {
     # togliere i permessi
     iniset $QUASAR_CONF broker username $QUASAR_BROKER_ADMIN
     iniset $QUASAR_CONF broker password $SERVICE_PASSWORD
+    # scrive la sezione [tailscale]: token dell'API e tag dei sensori.
+    # la usa quasar-api per dare la auth key ai dispositivi e toglierli dalla tailnet
+    iniset $QUASAR_CONF tailscale api_key $QUASAR_TAILSCALE_API_KEY
+    iniset $QUASAR_CONF tailscale tag $QUASAR_TAILSCALE_TAG
 
     # scrive il file di configurazione di uWSGI e dice ad Apache di mandare a uWSGI
     # le richieste che iniziano con /quasar. gli argomenti:
